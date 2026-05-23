@@ -45,9 +45,12 @@ namespace lbcrypto {
 void BinFHEContext::GenerateBinFHEContext(uint32_t n, uint32_t N, NativeInteger q, NativeInteger Q,
                                           double std, uint32_t baseKS, uint32_t baseG, uint32_t baseR,
                                           SecretKeyDist keyDist, BINFHE_METHOD method, uint32_t numAutoKeys) {
+    std::vector<uint32_t> vectorBaseG(n, baseG);
+    uint32_t baseAuto = baseG;
+
     auto lweparams = std::make_shared<LWECryptoParams>(n, N, q, Q, Q, std, baseKS);
     auto rgswparams =
-        std::make_shared<RingGSWCryptoParams>(N, Q, q, baseG, baseR, method, std, keyDist, true, numAutoKeys);
+        std::make_shared<RingGSWCryptoParams>(N, Q, q, vectorBaseG, baseR, baseAuto, method, std, keyDist, true, numAutoKeys);
     m_params       = std::make_shared<BinFHECryptoParams>(lweparams, rgswparams);
     m_binfhescheme = std::make_shared<BinFHEScheme>(method);
 }
@@ -95,8 +98,12 @@ void BinFHEContext::GenerateBinFHEContext(BINFHE_PARAMSET s, bool arbFunc, uint3
     uint64_t qKS = uint64_t(1) << 35;
 
     uint32_t n      = (s == TOY) ? 32 : 1305;
+
+    std::vector<uint32_t> vectorBaseG(n, baseG);
+    uint32_t baseAuto = baseG;
+
     auto lweparams  = std::make_shared<LWECryptoParams>(n, ringDim, q, Q, qKS, STD_DEV, 32);
-    auto rgswparams = std::make_shared<RingGSWCryptoParams>(ringDim, Q, q, baseG, 23, method, STD_DEV, UNIFORM_TERNARY,
+    auto rgswparams = std::make_shared<RingGSWCryptoParams>(ringDim, Q, q, vectorBaseG, 23, baseAuto, method, STD_DEV, UNIFORM_TERNARY,
                                                             ((logQ != 11) && timeOptimization));
 
     m_params           = std::make_shared<BinFHECryptoParams>(lweparams, rgswparams);

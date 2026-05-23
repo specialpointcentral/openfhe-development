@@ -68,11 +68,11 @@ struct BinFHEContextParams {
     // for Ring GSW + LWE parameters
     std::vector<uint32_t> gadgetBaseVector; // gadget bases used in the bootstrapping
 
-    // base for automorphism
-    uint32_t baseAuto; 
-
     // base for the refreshing key
     uint32_t baseRK;
+
+    // base for automorphism
+    uint32_t baseAuto; 
 
     // number of Automorphism keys for LMKCDEY (> 0)
     uint32_t numAutoKeys;

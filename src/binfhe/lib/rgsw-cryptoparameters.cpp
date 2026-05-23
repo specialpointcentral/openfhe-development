@@ -62,11 +62,10 @@ void RingGSWCryptoParams::PreCompute(bool signEval) {
             }
             if (m_baseG == baseGlist[j])
                 m_Gpower = tempvec;
-            m_Gpower_map[baseGlist[j]] = std::move(tempvec);
+            m_Gpowers[baseGlist[j]] = std::move(tempvec);
         }
     }
     else {
-        // BaseG
         for (size_t i=0; i<m_vectorBaseG.size(); i++){
             auto baseG = m_vectorBaseG[i];
             auto digitsG = m_vectorDigitsG[i];
@@ -80,15 +79,6 @@ void RingGSWCryptoParams::PreCompute(bool signEval) {
                 vTemp      = vTemp.ModMulFast(NativeInteger(baseG), m_Q);
             }
             m_Gpowers[baseG] = std::move(tempvec);
-
-        }
-
-        // BaseAuto
-        m_autoPower.reserve(m_digitsAuto);
-        NativeInteger vTempAuto{1};
-        for (uint32_t i = 0; i < m_digitsAuto; ++i) {
-            m_autoPower.push_back(vTempAuto);
-            vTempAuto = vTempAuto.ModMulFast(NativeInteger(m_baseAuto), m_Q);
         }
     }
 
@@ -141,6 +131,13 @@ void RingGSWCryptoParams::PreCompute(bool signEval) {
             gPow               = (gPow * gen) % M;
             m_logGen[gPow]     = i;
             m_logGen[M - gPow] = -i;
+        }
+
+        m_autoPower.reserve(m_digitsAuto);
+        NativeInteger vTempAuto{1};
+        for (uint32_t i = 0; i < m_digitsAuto; ++i) {
+            m_autoPower.push_back(vTempAuto);
+            vTempAuto = vTempAuto.ModMulFast(NativeInteger(m_baseAuto), m_Q);
         }
     }
 }

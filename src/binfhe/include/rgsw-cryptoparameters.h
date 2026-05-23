@@ -232,11 +232,15 @@ public:
         ar(::cereal::make_nvp("bq", m_q));
         ar(::cereal::make_nvp("bR", m_baseR));
         ar(::cereal::make_nvp("bG", m_baseG));
+        ar(::cereal::make_nvp("bvectorG", m_vectorBaseG));
         ar(::cereal::make_nvp("bmethod", m_method));
         ar(::cereal::make_nvp("bs", m_dgg.GetStd()));
         ar(::cereal::make_nvp("bdigitsG", m_digitsG));
+        ar(::cereal::make_nvp("bvectorDigitsG", m_vectorDigitsG));
         ar(::cereal::make_nvp("bparams", m_polyParams));
         ar(::cereal::make_nvp("numAutoKeys", m_numAutoKeys));
+        ar(::cereal::make_nvp("bAuto", m_baseAuto));
+        ar(::cereal::make_nvp("bdigitsAuto", m_digitsAuto));
     }
 
     template <class Archive>
@@ -250,13 +254,17 @@ public:
         ar(::cereal::make_nvp("bq", m_q));
         ar(::cereal::make_nvp("bR", m_baseR));
         ar(::cereal::make_nvp("bG", m_baseG));
+        ar(::cereal::make_nvp("bvectorG", m_vectorBaseG));
         ar(::cereal::make_nvp("bmethod", m_method));
         double sigma = 0;
         ar(::cereal::make_nvp("bs", sigma));
         m_dgg.SetStd(sigma);
         ar(::cereal::make_nvp("bdigitsG", m_digitsG));
+        ar(::cereal::make_nvp("bvectorDigitsG", m_vectorDigitsG));
         ar(::cereal::make_nvp("bparams", m_polyParams));
         ar(::cereal::make_nvp("numAutoKeys", m_numAutoKeys));
+        ar(::cereal::make_nvp("bAuto", m_baseAuto));
+        ar(::cereal::make_nvp("bdigitsAuto", m_digitsAuto));
 
         PreCompute();
     }
