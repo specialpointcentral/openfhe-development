@@ -51,6 +51,7 @@
 #include "utils/type_name.h"
 
 #include <algorithm>
+#include <cmath>
 #include <complex>
 #include <functional>
 #include <map>
@@ -111,6 +112,1106 @@ class CryptoContextImpl : public Serializable {
                 "Function " + std::string(functionName) + " is available for the real CKKS data types only.";
             OPENFHE_THROW(errMsg);
         }
+    }
+
+    inline void VerifyBFVOrBGVScheme(const std::string& functionName) const {
+        if (!isBFVRNS(m_schemeId) && !isBGVRNS(m_schemeId)) {
+            std::string errMsg = std::string(functionName) +
+                                 "() is available for the BFV and BGV schemes only."
+                                 " The current scheme is " +
+                                 convertToString(m_schemeId);
+            OPENFHE_THROW(errMsg);
+        }
+    }
+
+    static bool IsPrimePlaintextModulus(uint64_t value) {
+        if (value < 2)
+            return false;
+        if (value % 2 == 0)
+            return value == 2;
+        for (uint64_t divisor = 3; divisor * divisor <= value; divisor += 2) {
+            if (value % divisor == 0)
+                return false;
+        }
+        return true;
+    }
+
+    static uint64_t ModAdd(uint64_t lhs, uint64_t rhs, uint64_t modulus) {
+        return (lhs + rhs) % modulus;
+    }
+
+    static uint64_t ModMul(uint64_t lhs, uint64_t rhs, uint64_t modulus) {
+        return static_cast<uint64_t>((static_cast<unsigned __int128>(lhs) * rhs) % modulus);
+    }
+
+    static uint64_t ModPow(uint64_t base, uint64_t exponent, uint64_t modulus) {
+        uint64_t result = 1;
+        base %= modulus;
+        while (exponent > 0) {
+            if ((exponent & 1) != 0)
+                result = ModMul(result, base, modulus);
+            base = ModMul(base, base, modulus);
+            exponent >>= 1;
+        }
+        return result;
+    }
+
+    static uint64_t ModSub(uint64_t lhs, uint64_t rhs, uint64_t modulus) {
+        return (lhs + modulus - (rhs % modulus)) % modulus;
+    }
+
+    static uint64_t ModInverse(uint64_t value, uint64_t modulus) {
+        int64_t t = 0;
+        int64_t newt = 1;
+        int64_t r = static_cast<int64_t>(modulus);
+        int64_t newr = static_cast<int64_t>(value % modulus);
+
+        while (newr != 0) {
+            int64_t quotient = r / newr;
+            int64_t tmp      = t - quotient * newt;
+            t                = newt;
+            newt             = tmp;
+            tmp              = r - quotient * newr;
+            r                = newr;
+            newr             = tmp;
+        }
+
+        if (r != 1)
+            OPENFHE_THROW("value is not invertible modulo " + std::to_string(modulus));
+        if (t < 0)
+            t += modulus;
+        return static_cast<uint64_t>(t);
+    }
+
+    static uint64_t SignedToMod(int64_t value, uint64_t modulus) {
+        int64_t reduced = value % static_cast<int64_t>(modulus);
+        if (reduced < 0)
+            reduced += modulus;
+        return static_cast<uint64_t>(reduced);
+    }
+
+    static int64_t ModToBalanced(uint64_t value, uint64_t modulus) {
+        value %= modulus;
+        if (value > (modulus >> 1))
+            return static_cast<int64_t>(value) - static_cast<int64_t>(modulus);
+        return static_cast<int64_t>(value);
+    }
+
+    static uint64_t PowUInt(uint64_t base, uint32_t exponent) {
+        uint64_t result = 1;
+        while (exponent-- > 0)
+            result *= base;
+        return result;
+    }
+
+    static std::vector<uint64_t> PolyAddMod(const std::vector<uint64_t>& lhs, const std::vector<uint64_t>& rhs,
+                                            uint64_t modulus) {
+        std::vector<uint64_t> result(std::max(lhs.size(), rhs.size()), 0);
+        for (size_t i = 0; i < result.size(); ++i) {
+            const uint64_t lhsCoeff = i < lhs.size() ? lhs[i] : 0;
+            const uint64_t rhsCoeff = i < rhs.size() ? rhs[i] : 0;
+            result[i]               = ModAdd(lhsCoeff, rhsCoeff, modulus);
+        }
+        while (result.size() > 1 && result.back() == 0)
+            result.pop_back();
+        return result;
+    }
+
+    static std::vector<uint64_t> PolySubMod(const std::vector<uint64_t>& lhs, const std::vector<uint64_t>& rhs,
+                                            uint64_t modulus) {
+        std::vector<uint64_t> result(std::max(lhs.size(), rhs.size()), 0);
+        for (size_t i = 0; i < result.size(); ++i) {
+            const uint64_t lhsCoeff = i < lhs.size() ? lhs[i] : 0;
+            const uint64_t rhsCoeff = i < rhs.size() ? rhs[i] : 0;
+            result[i]               = ModSub(lhsCoeff, rhsCoeff, modulus);
+        }
+        while (result.size() > 1 && result.back() == 0)
+            result.pop_back();
+        return result;
+    }
+
+    static std::vector<uint64_t> PolyMulMod(const std::vector<uint64_t>& lhs, const std::vector<uint64_t>& rhs,
+                                            uint64_t modulus, size_t truncate = 0) {
+        if (lhs.empty() || rhs.empty())
+            return {0};
+
+        size_t size = lhs.size() + rhs.size() - 1;
+        if (truncate != 0)
+            size = std::min(size, truncate);
+        std::vector<uint64_t> result(size, 0);
+        for (size_t i = 0; i < lhs.size(); ++i) {
+            for (size_t j = 0; j < rhs.size() && i + j < size; ++j)
+                result[i + j] = ModAdd(result[i + j], ModMul(lhs[i], rhs[j], modulus), modulus);
+        }
+        while (result.size() > 1 && result.back() == 0)
+            result.pop_back();
+        return result;
+    }
+
+    static std::vector<uint64_t> PolyPowMod(std::vector<uint64_t> base, uint64_t exponent, uint64_t modulus,
+                                            size_t truncate = 0) {
+        std::vector<uint64_t> result{1};
+        while (exponent > 0) {
+            if ((exponent & 1) != 0)
+                result = PolyMulMod(result, base, modulus, truncate);
+            base = PolyMulMod(base, base, modulus, truncate);
+            exponent >>= 1;
+        }
+        return result;
+    }
+
+    static uint64_t RemoveFactors(uint64_t value, uint64_t factor, uint64_t& exponent) {
+        while (value % factor == 0) {
+            value /= factor;
+            ++exponent;
+        }
+        return value;
+    }
+
+    static bool GetPrimePowerBaseAndExponent(uint64_t value, uint64_t& base, uint32_t& exponent) {
+        if (value < 2)
+            return false;
+
+        for (uint64_t divisor = 2; divisor * divisor <= value; ++divisor) {
+            if (value % divisor != 0)
+                continue;
+            if (!IsPrimePlaintextModulus(divisor))
+                return false;
+
+            base              = divisor;
+            exponent          = 0;
+            uint64_t quotient = value;
+            while (quotient % divisor == 0) {
+                quotient /= divisor;
+                ++exponent;
+            }
+            return quotient == 1;
+        }
+
+        base     = value;
+        exponent = 1;
+        return IsPrimePlaintextModulus(value);
+    }
+
+    static std::vector<int64_t> UniversalBGVLowestDigitRetainPolynomial(uint64_t base, uint32_t exponent) {
+        if (base < 2 || exponent <= 1)
+            return {0, 1};
+
+        const uint64_t modulus = PowUInt(base, exponent);
+
+        // This is the Chen-Han lowest-digit retain polynomial used by Universal-BGV.
+        // For odd p, the polynomial is shifted to return the balanced digit in
+        // [-(p/2), ..., p/2] rather than the canonical digit in [0, ..., p-1].
+        const size_t truncate = static_cast<size_t>((exponent - 1) * (base - 1) + 2);
+        const auto onePlusY   = std::vector<uint64_t>{1, 1};
+        const auto y          = std::vector<uint64_t>{0, 1};
+
+        auto b = PolySubMod(PolySubMod(PolyPowMod(onePlusY, base, modulus, truncate), {1}, modulus),
+                            PolyPowMod(y, base, modulus, truncate), modulus);
+        for (auto& coefficient : b)
+            coefficient = coefficient == 0 ? 0 : modulus - coefficient;
+
+        std::vector<uint64_t> geometric{0};
+        std::vector<uint64_t> term{1};
+        for (size_t i = 0; i < truncate; ++i) {
+            geometric = PolyAddMod(geometric, term, modulus);
+            term      = PolyMulMod(term, b, modulus, truncate);
+        }
+
+        auto taylor = PolyMulMod(PolyMulMod({base}, PolyPowMod(onePlusY, base, modulus, truncate), modulus, truncate),
+                                 geometric, modulus, truncate);
+        taylor.resize(truncate, 0);
+
+        std::vector<uint64_t> removal{0};
+        std::vector<uint64_t> fallingFactorial{1};
+        uint64_t factorialUnit = 1;
+        uint64_t factorialBaseExponent = 0;
+        for (uint64_t degree = 1; degree < truncate; ++degree) {
+            fallingFactorial = PolyMulMod(fallingFactorial, {SignedToMod(-static_cast<int64_t>(degree - 1), modulus), 1},
+                                          modulus);
+
+            uint64_t degreeBaseExponent = 0;
+            uint64_t degreeUnit         = RemoveFactors(degree, base, degreeBaseExponent);
+            factorialBaseExponent += degreeBaseExponent;
+            factorialUnit = ModMul(factorialUnit, degreeUnit % modulus, modulus);
+
+            if (degree < base)
+                continue;
+
+            const uint64_t basePower = PowUInt(base, static_cast<uint32_t>(factorialBaseExponent));
+            if (taylor[degree] % basePower != 0)
+                OPENFHE_THROW("invalid Universal-BGV digit polynomial coefficient");
+
+            const uint64_t coefficient =
+                ModMul((taylor[degree] / basePower) % modulus, ModInverse(factorialUnit, modulus), modulus);
+            std::vector<uint64_t> scaled(fallingFactorial.size(), 0);
+            for (size_t i = 0; i < fallingFactorial.size(); ++i)
+                scaled[i] = ModMul(coefficient, fallingFactorial[i], modulus);
+            removal = PolyAddMod(removal, scaled, modulus);
+        }
+
+        if (base % 2 == 1) {
+            const uint64_t shift = base / 2;
+            std::vector<uint64_t> shifted{0};
+            for (size_t i = 0; i < removal.size(); ++i) {
+                auto power = PolyPowMod({shift, 1}, i, modulus);
+                for (auto& coefficient : power)
+                    coefficient = ModMul(coefficient, removal[i], modulus);
+                shifted = PolyAddMod(shifted, power, modulus);
+            }
+            removal = std::move(shifted);
+        }
+
+        auto coefficients = PolySubMod({0, 1}, removal, modulus);
+
+        std::vector<int64_t> balanced(coefficients.size());
+        for (size_t i = 0; i < coefficients.size(); ++i)
+            balanced[i] = ModToBalanced(coefficients[i], modulus);
+        return balanced;
+    }
+
+    static std::vector<int64_t> UniversalBGVLessThanZeroPolynomial(uint64_t plaintextModulus) {
+        std::vector<int64_t> coefficients(plaintextModulus, 0);
+
+        if (plaintextModulus == 2) {
+            coefficients[1] = 1;
+            return coefficients;
+        }
+
+        for (uint64_t index = 1; index < plaintextModulus - 1; index += 2) {
+            uint64_t coefficient = 1;
+            for (uint64_t a = 2; a <= ((plaintextModulus - 1) >> 1); ++a)
+                coefficient = ModAdd(coefficient, ModPow(a, plaintextModulus - 1 - index, plaintextModulus),
+                                     plaintextModulus);
+
+            coefficients[index] = static_cast<int64_t>(coefficient);
+        }
+        coefficients[plaintextModulus - 1] = static_cast<int64_t>((plaintextModulus + 1) >> 1);
+
+        for (auto& coefficient : coefficients) {
+            if (coefficient > static_cast<int64_t>(plaintextModulus >> 1))
+                coefficient -= static_cast<int64_t>(plaintextModulus);
+        }
+        return coefficients;
+    }
+
+    static std::vector<int64_t> RepeatPackedConstant(int64_t value, uint32_t slots) {
+        return std::vector<int64_t>(slots, value);
+    }
+
+    Plaintext MakeUniversalBGVPackedPlaintext(const std::vector<int64_t>& value,
+                                              ConstCiphertext<Element>& ciphertext,
+                                              uint64_t plaintextSpace) const {
+        (void)plaintextSpace;
+        auto encodingParams = this->GetEncodingParams();
+        size_t depth = 1;
+        NativeInteger scalingFactorInt{1};
+        bool setNoiseScaleDeg = false;
+        const auto cryptoParams = std::dynamic_pointer_cast<CryptoParametersRNS>(this->GetCryptoParameters());
+        const auto scaleTech    = cryptoParams->GetScalingTechnique();
+        const auto level        = ciphertext->GetLevel();
+
+        if (isBGVRNS(m_schemeId) && (scaleTech == FLEXIBLEAUTO || scaleTech == FLEXIBLEAUTOEXT)) {
+            if (scaleTech == FLEXIBLEAUTOEXT && level == 0) {
+                scalingFactorInt = cryptoParams->GetScalingFactorIntBig(level);
+                depth            = 1;
+                setNoiseScaleDeg = true;
+            }
+            else {
+                scalingFactorInt = cryptoParams->GetScalingFactorInt(level);
+            }
+        }
+
+        auto plaintext = PlaintextFactory::MakePlaintext(value, PACKED_ENCODING, ciphertext->GetElements()[0].GetParams(),
+                                                         encodingParams, getSchemeId(), depth, level,
+                                                         scalingFactorInt);
+        if (setNoiseScaleDeg)
+            plaintext->SetNoiseScaleDeg(2);
+        return plaintext;
+    }
+
+    uint64_t GetCiphertextPlaintextSpace(ConstCiphertext<Element>& ciphertext) const {
+        return ciphertext->GetPlaintextSpace() == 0 ? GetCryptoParameters()->GetPlaintextModulus() :
+                                                      ciphertext->GetPlaintextSpace();
+    }
+
+    Ciphertext<Element> SetUniversalBGVResultMetadata(Ciphertext<Element> result, ConstCiphertext<Element>& source,
+                                                      uint64_t plaintextSpace) const {
+        result->SetPlaintextSpace(plaintextSpace);
+        result->SetEncodingType(source->GetEncodingType());
+        result->SetSlots(source->GetSlots());
+        return result;
+    }
+
+    Ciphertext<Element> EvalUniversalBGVChangeModToP(ConstCiphertext<Element>& ciphertext, uint64_t base) const {
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext);
+        if (!IsPrimePlaintextModulus(base))
+            OPENFHE_THROW("EvalUniversalBGVChangeModToP requires a prime base");
+        if (plaintextSpace % base != 0)
+            OPENFHE_THROW("ciphertext plaintext space is not divisible by p");
+
+        auto result = ciphertext->Clone();
+        result->SetPlaintextSpace(base);
+        return result;
+    }
+
+    Ciphertext<Element> EvalUniversalBGVRaiseModToPrimePower(ConstCiphertext<Element>& ciphertext, uint64_t base,
+                                                             uint32_t exponent, uint32_t numSlots,
+                                                             ConstCiphertext<Element>& source) const {
+        if (exponent <= 1)
+            return SetUniversalBGVResultMetadata(ciphertext->Clone(), source, base);
+
+        const uint64_t plaintextSpace = PowUInt(base, exponent);
+        auto raised                   = ciphertext->Clone();
+        raised->SetPlaintextSpace(plaintextSpace);
+
+        auto result = EvalPowerSeriesPolynomial(raised, UniversalBGVLowestDigitRetainPolynomial(base, exponent),
+                                                numSlots);
+        return SetUniversalBGVResultMetadata(result, source, plaintextSpace);
+    }
+
+    struct UniversalBGVPSPlan {
+        uint64_t plaintextSpace = 0;
+        size_t degree = 0;
+        bool useRecursivePS = false;
+        size_t babyStepCount = 0;
+        size_t babyPowerCount = 0;
+        size_t giantPowerCount = 0;
+    };
+
+    struct UniversalBGVPowerSeriesPrecomp {
+        UniversalBGVPSPlan plan;
+        std::vector<Ciphertext<Element>> babyPowers;
+        std::vector<Ciphertext<Element>> giantPowers;
+    };
+
+    static size_t NextPowerOfTwo(size_t value) {
+        size_t result = 1;
+        while (result < value)
+            result <<= 1;
+        return result;
+    }
+
+    static size_t PolynomialDegree(const std::vector<int64_t>& coefficients) {
+        if (coefficients.size() < 2)
+            OPENFHE_THROW("polynomial must have degree at least one");
+
+        size_t degree = coefficients.size() - 1;
+        while (degree > 0 && coefficients[degree] == 0)
+            --degree;
+        if (degree == 0)
+            OPENFHE_THROW("polynomial must have degree at least one");
+        return degree;
+    }
+
+    static long PolynomialDegreeMod(const std::vector<uint64_t>& value) {
+        for (long i = static_cast<long>(value.size()) - 1; i >= 0; --i) {
+            if (value[i] != 0)
+                return i;
+        }
+        return -1;
+    }
+
+    static uint64_t PolynomialCoefficientAt(const std::vector<uint64_t>& value, size_t index) {
+        return index < value.size() ? value[index] : 0;
+    }
+
+    static void TrimPolynomial(std::vector<uint64_t>& value) {
+        while (value.size() > 1 && value.back() == 0)
+            value.pop_back();
+    }
+
+    static std::vector<uint64_t> TruncatePolynomial(const std::vector<uint64_t>& value, size_t size) {
+        std::vector<uint64_t> result(value.begin(), value.begin() + std::min(size, value.size()));
+        if (result.empty())
+            result.push_back(0);
+        TrimPolynomial(result);
+        return result;
+    }
+
+    static std::vector<uint64_t> RightShiftPolynomial(const std::vector<uint64_t>& value, size_t shift) {
+        if (shift >= value.size())
+            return std::vector<uint64_t>{0};
+        std::vector<uint64_t> result(value.begin() + shift, value.end());
+        TrimPolynomial(result);
+        return result;
+    }
+
+    static void SetPolynomialCoefficient(std::vector<uint64_t>& value, size_t index, uint64_t coefficient,
+                                         uint64_t modulus) {
+        if (value.size() <= index)
+            value.resize(index + 1, 0);
+        value[index] = coefficient % modulus;
+        TrimPolynomial(value);
+    }
+
+    static void SubOneFromPolynomial(std::vector<uint64_t>& value, uint64_t modulus) {
+        if (value.empty())
+            value.resize(1, 0);
+        value[0] = ModSub(value[0], 1, modulus);
+        TrimPolynomial(value);
+    }
+
+    static std::pair<std::vector<uint64_t>, std::vector<uint64_t>> DivRemMonicPolynomial(
+        const std::vector<uint64_t>& numerator, const std::vector<uint64_t>& denominator, uint64_t modulus) {
+        auto remainder = numerator;
+        TrimPolynomial(remainder);
+        const long denominatorDegree = PolynomialDegreeMod(denominator);
+        if (denominatorDegree < 0 || denominator[denominatorDegree] != 1)
+            OPENFHE_THROW("recursive Paterson-Stockmeyer requires a monic divisor");
+
+        std::vector<uint64_t> quotient;
+        long remainderDegree = PolynomialDegreeMod(remainder);
+        if (remainderDegree >= denominatorDegree)
+            quotient.resize(static_cast<size_t>(remainderDegree - denominatorDegree + 1), 0);
+
+        while (remainderDegree >= denominatorDegree && remainderDegree >= 0) {
+            const uint64_t scale = remainder[remainderDegree];
+            const size_t shift   = static_cast<size_t>(remainderDegree - denominatorDegree);
+            quotient[shift]      = ModAdd(quotient[shift], scale, modulus);
+            for (size_t i = 0; i <= static_cast<size_t>(denominatorDegree); ++i) {
+                remainder[shift + i] = ModSub(remainder[shift + i], ModMul(scale, denominator[i], modulus),
+                                               modulus);
+            }
+            TrimPolynomial(remainder);
+            remainderDegree = PolynomialDegreeMod(remainder);
+        }
+
+        if (quotient.empty())
+            quotient.push_back(0);
+        TrimPolynomial(quotient);
+        return std::make_pair(quotient, remainder);
+    }
+
+    UniversalBGVPSPlan MakePSPlan(size_t degree, uint64_t plaintextSpace) const {
+        UniversalBGVPSPlan plan;
+        plan.plaintextSpace = plaintextSpace;
+        plan.degree         = degree;
+
+        if (IsPrimePlaintextModulus(plaintextSpace)) {
+            size_t targetBabyStepCount = static_cast<size_t>(std::sqrt(static_cast<double>(degree) / 2.0));
+            if (targetBabyStepCount == 0)
+                targetBabyStepCount = 1;
+            size_t babyStepCount = NextPowerOfTwo(targetBabyStepCount);
+            if ((babyStepCount == 16 && degree > 167) ||
+                (babyStepCount > 16 && static_cast<double>(babyStepCount) > 1.44 * targetBabyStepCount)) {
+                babyStepCount >>= 1;
+            }
+            babyStepCount = std::max<size_t>(1, babyStepCount);
+
+            size_t evalDegree = degree;
+            const size_t giantStepCount = (degree + babyStepCount - 1) / babyStepCount;
+            if (giantStepCount != NextPowerOfTwo(giantStepCount) && giantStepCount * babyStepCount != degree)
+                evalDegree = giantStepCount * babyStepCount;
+
+            if (evalDegree > babyStepCount) {
+                plan.useRecursivePS  = true;
+                plan.babyStepCount  = babyStepCount;
+                plan.babyPowerCount = std::min(evalDegree, babyStepCount + (evalDegree % babyStepCount));
+                plan.giantPowerCount = (evalDegree + babyStepCount - 1) / babyStepCount;
+                return plan;
+            }
+        }
+
+        size_t blockSize = 1;
+        while (blockSize * blockSize <= degree)
+            ++blockSize;
+        const size_t blockCount = degree / blockSize + 1;
+        plan.useRecursivePS     = false;
+        plan.babyStepCount      = blockSize;
+        plan.babyPowerCount     = std::min(blockSize, degree);
+        plan.giantPowerCount    = blockCount > 1 ? blockCount - 1 : 0;
+        return plan;
+    }
+
+    std::vector<Ciphertext<Element>> EvalUniversalBGVComputePowers(ConstCiphertext<Element>& base, size_t maxExponent,
+                                                                   ConstCiphertext<Element>& source,
+                                                                   uint64_t plaintextSpace) const {
+        std::vector<Ciphertext<Element>> powers(maxExponent + 1);
+        if (maxExponent == 0)
+            return powers;
+        powers[1] = SetUniversalBGVResultMetadata(base->Clone(), source, plaintextSpace);
+
+        auto computePower = [&](auto&& self, size_t exponent) -> Ciphertext<Element> {
+            if (powers[exponent])
+                return powers[exponent];
+
+            const size_t lhsExponent = exponent / 2;
+            const size_t rhsExponent = exponent - lhsExponent;
+            auto lhs                 = self(self, lhsExponent);
+            auto rhs                 = self(self, rhsExponent);
+            powers[exponent]         = SetUniversalBGVResultMetadata(EvalMult(lhs, rhs), source, plaintextSpace);
+            return powers[exponent];
+        };
+
+        for (size_t i = 2; i <= maxExponent; ++i)
+            computePower(computePower, i);
+        return powers;
+    }
+
+    UniversalBGVPowerSeriesPrecomp PrecomputePowers(ConstCiphertext<Element>& ciphertext,
+                                                    const UniversalBGVPSPlan& plan) const {
+        UniversalBGVPowerSeriesPrecomp precomp;
+        precomp.plan       = plan;
+        precomp.babyPowers = EvalUniversalBGVComputePowers(ciphertext, plan.babyPowerCount, ciphertext,
+                                                           plan.plaintextSpace);
+        if (plan.giantPowerCount > 0) {
+            if (plan.babyStepCount >= precomp.babyPowers.size() || !precomp.babyPowers[plan.babyStepCount])
+                OPENFHE_THROW("Paterson-Stockmeyer precomputation is missing the giant-step base");
+            precomp.giantPowers = EvalUniversalBGVComputePowers(precomp.babyPowers[plan.babyStepCount],
+                                                                plan.giantPowerCount, ciphertext,
+                                                                plan.plaintextSpace);
+        }
+        return precomp;
+    }
+
+    Ciphertext<Element> EvalPowerSeriesPolynomialWithPrecomp(ConstCiphertext<Element>& ciphertext,
+                                                             const std::vector<int64_t>& coefficients,
+                                                             uint32_t numSlots,
+                                                             const UniversalBGVPowerSeriesPrecomp& precomp,
+                                                             bool allowOddTransform = true) const {
+        const size_t degree              = PolynomialDegree(coefficients);
+        const uint64_t plaintextSpace    = GetCiphertextPlaintextSpace(ciphertext);
+        const auto& plan                 = precomp.plan;
+        if (plaintextSpace != plan.plaintextSpace)
+            OPENFHE_THROW("polynomial precomputation plaintext space does not match the ciphertext");
+        if (degree > plan.degree)
+            OPENFHE_THROW("polynomial degree exceeds the precomputed Paterson-Stockmeyer plan");
+
+        auto multiplyByConstant = [&](ConstCiphertext<Element>& base, int64_t coefficient) {
+            auto plaintext = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(coefficient, numSlots), base,
+                                                             plaintextSpace);
+            auto result    = EvalMult(base, plaintext);
+            return SetUniversalBGVResultMetadata(result, ciphertext, plaintextSpace);
+        };
+
+        auto addTerm = [&](Ciphertext<Element>& accumulator, Ciphertext<Element> term) {
+            term = SetUniversalBGVResultMetadata(term, ciphertext, plaintextSpace);
+            if (!accumulator)
+                accumulator = term;
+            else
+                accumulator = EvalAdd(accumulator, term);
+            accumulator = SetUniversalBGVResultMetadata(accumulator, ciphertext, plaintextSpace);
+        };
+
+        bool isOddPolynomial = coefficients[0] == 0;
+        for (size_t exponent = 2; isOddPolynomial && exponent <= degree; exponent += 2) {
+            if (coefficients[exponent] != 0)
+                isOddPolynomial = false;
+        }
+        if (allowOddTransform && isOddPolynomial && degree > 1) {
+            std::vector<int64_t> reducedCoefficients((degree + 1) / 2, 0);
+            for (size_t exponent = 1; exponent <= degree; exponent += 2)
+                reducedCoefficients[(exponent - 1) / 2] = coefficients[exponent];
+
+            size_t reducedDegree = reducedCoefficients.size() - 1;
+            while (reducedDegree > 0 && reducedCoefficients[reducedDegree] == 0)
+                --reducedDegree;
+
+            if (reducedDegree == 0)
+                return multiplyByConstant(ciphertext, reducedCoefficients[0]);
+
+            auto squared = SetUniversalBGVResultMetadata(EvalMult(ciphertext, ciphertext), ciphertext, plaintextSpace);
+            auto reduced = EvalPowerSeriesPolynomial(squared, reducedCoefficients, numSlots);
+            return SetUniversalBGVResultMetadata(EvalMult(ciphertext, reduced), ciphertext, plaintextSpace);
+        }
+
+        auto addConstant = [&](Ciphertext<Element> value, uint64_t coefficient) {
+            if (coefficient == 0)
+                return SetUniversalBGVResultMetadata(value, ciphertext, plaintextSpace);
+            auto plaintext = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(ModToBalanced(coefficient,
+                                                                                                  plaintextSpace),
+                                                                                  numSlots),
+                                                             value, plaintextSpace);
+            return SetUniversalBGVResultMetadata(EvalAdd(value, plaintext), ciphertext, plaintextSpace);
+        };
+
+        auto simpleEval = [&](const std::vector<uint64_t>& value,
+                              const std::vector<Ciphertext<Element>>& powers) -> Ciphertext<Element> {
+            Ciphertext<Element> result;
+            const long valueDegree = PolynomialDegreeMod(value);
+            for (long i = 1; i <= valueDegree; ++i) {
+                const uint64_t coefficient = PolynomialCoefficientAt(value, static_cast<size_t>(i));
+                if (coefficient == 0)
+                    continue;
+                addTerm(result, multiplyByConstant(powers[static_cast<size_t>(i)],
+                                                   ModToBalanced(coefficient, plaintextSpace)));
+            }
+            if (!result)
+                result = SetUniversalBGVResultMetadata(EvalSub(ciphertext, ciphertext), ciphertext, plaintextSpace);
+            return addConstant(result, PolynomialCoefficientAt(value, 0));
+        };
+
+        if (plan.useRecursivePS) {
+            std::vector<uint64_t> poly(degree + 1, 0);
+            for (size_t i = 0; i <= degree; ++i)
+                poly[i] = SignedToMod(coefficients[i], plaintextSpace);
+            TrimPolynomial(poly);
+
+            const size_t babyStepCount = plan.babyStepCount;
+            const size_t originalDegree = static_cast<size_t>(PolynomialDegreeMod(poly));
+            const size_t giantStepCount = (originalDegree + babyStepCount - 1) / babyStepCount;
+            uint64_t topCoefficient     = poly.back();
+            uint64_t extraCoefficient   = 0;
+
+            if (giantStepCount != NextPowerOfTwo(giantStepCount)) {
+                const bool degreeDivisibleByBabySteps = (giantStepCount * babyStepCount == originalDegree);
+                if (!degreeDivisibleByBabySteps) {
+                    topCoefficient   = 1;
+                    extraCoefficient = ModSub(1, PolynomialCoefficientAt(poly, giantStepCount * babyStepCount),
+                                              plaintextSpace);
+                    SetPolynomialCoefficient(poly, giantStepCount * babyStepCount, 1, plaintextSpace);
+                }
+
+                if (topCoefficient != 1) {
+                    const uint64_t inverseTopCoefficient = ModInverse(topCoefficient, plaintextSpace);
+                    for (auto& coefficient : poly)
+                        coefficient = ModMul(coefficient, inverseTopCoefficient, plaintextSpace);
+                    TrimPolynomial(poly);
+                }
+            }
+
+            const size_t evalDegree = static_cast<size_t>(PolynomialDegreeMod(poly));
+            const size_t babyPowerCount = std::min(evalDegree, babyStepCount + (evalDegree % babyStepCount));
+
+            if (evalDegree <= babyStepCount)
+                return simpleEval(poly, precomp.babyPowers);
+            if (babyPowerCount >= precomp.babyPowers.size() || giantStepCount >= precomp.giantPowers.size())
+                OPENFHE_THROW("insufficient Paterson-Stockmeyer precomputed powers");
+
+            std::function<Ciphertext<Element>(const std::vector<uint64_t>&, size_t, size_t)> evalPatersonStockmeyer;
+            std::function<Ciphertext<Element>(const std::vector<uint64_t>&)> evalDegPowerOfTwo;
+            std::function<Ciphertext<Element>(const std::vector<uint64_t>&)> evalRecursive;
+
+            evalPatersonStockmeyer = [&](const std::vector<uint64_t>& value, size_t t,
+                                          size_t delta) -> Ciphertext<Element> {
+                const long valueDegree = PolynomialDegreeMod(value);
+                if (valueDegree <= static_cast<long>(babyPowerCount))
+                    return simpleEval(value, precomp.babyPowers);
+
+                auto r = TruncatePolynomial(value, babyStepCount * t);
+                auto q = RightShiftPolynomial(value, babyStepCount * t);
+                const size_t qDegree = static_cast<size_t>(PolynomialDegreeMod(q));
+                SetPolynomialCoefficient(r, qDegree,
+                                         ModSub(PolynomialCoefficientAt(r, qDegree), 1, plaintextSpace),
+                                         plaintextSpace);
+
+                auto quotientAndRemainder = DivRemMonicPolynomial(r, q, plaintextSpace);
+                auto c                    = quotientAndRemainder.first;
+                auto s                    = quotientAndRemainder.second;
+                if (PolynomialDegreeMod(s) >= PolynomialDegreeMod(q))
+                    OPENFHE_THROW("invalid recursive Paterson-Stockmeyer remainder");
+                if (PolynomialDegreeMod(c) >= 0 && static_cast<size_t>(PolynomialDegreeMod(c)) >= babyStepCount - delta)
+                    OPENFHE_THROW("invalid recursive Paterson-Stockmeyer quotient");
+                SetPolynomialCoefficient(s, qDegree, 1, plaintextSpace);
+
+                auto result = evalPatersonStockmeyer(q, t / 2, delta);
+                auto tmp    = simpleEval(c, precomp.babyPowers);
+                tmp         = SetUniversalBGVResultMetadata(EvalAdd(tmp, precomp.giantPowers[t]), ciphertext,
+                                                            plaintextSpace);
+                result      = SetUniversalBGVResultMetadata(EvalMult(result, tmp), ciphertext, plaintextSpace);
+
+                auto sValue = evalPatersonStockmeyer(s, t / 2, delta);
+                result      = SetUniversalBGVResultMetadata(EvalAdd(result, sValue), ciphertext, plaintextSpace);
+                return result;
+            };
+
+            evalDegPowerOfTwo = [&](const std::vector<uint64_t>& value) -> Ciphertext<Element> {
+                const size_t valueDegree = static_cast<size_t>(PolynomialDegreeMod(value));
+                if (valueDegree <= babyPowerCount)
+                    return simpleEval(value, precomp.babyPowers);
+
+                size_t n = (valueDegree + babyStepCount - 1) / babyStepCount;
+                n        = NextPowerOfTwo(n);
+                auto r   = TruncatePolynomial(value, (n - 1) * babyStepCount);
+                auto q   = RightShiftPolynomial(value, (n - 1) * babyStepCount);
+                SetPolynomialCoefficient(r, (n - 1) * babyStepCount, 1, plaintextSpace);
+                SubOneFromPolynomial(q, plaintextSpace);
+
+                auto result = evalPatersonStockmeyer(r, n / 2, 0);
+                auto tmp    = simpleEval(q, precomp.babyPowers);
+                for (size_t i = 1; i < n; i *= 2)
+                    tmp = SetUniversalBGVResultMetadata(EvalMult(tmp, precomp.giantPowers[i]), ciphertext,
+                                                        plaintextSpace);
+                return SetUniversalBGVResultMetadata(EvalAdd(result, tmp), ciphertext, plaintextSpace);
+            };
+
+            evalRecursive = [&](const std::vector<uint64_t>& value) -> Ciphertext<Element> {
+                const size_t valueDegree = static_cast<size_t>(PolynomialDegreeMod(value));
+                if (valueDegree <= babyPowerCount)
+                    return simpleEval(value, precomp.babyPowers);
+
+                const size_t delta = valueDegree % babyStepCount;
+                const size_t n     = (valueDegree + babyStepCount - 1) / babyStepCount;
+                size_t t           = NextPowerOfTwo(n);
+
+                if (n == t)
+                    return evalDegPowerOfTwo(value);
+                if (n == t - 1 && delta == 0)
+                    return evalPatersonStockmeyer(value, t / 2, delta);
+
+                t /= 2;
+                const size_t u = valueDegree - babyStepCount * (t - 1);
+                auto r         = TruncatePolynomial(value, u);
+                auto q         = RightShiftPolynomial(value, u);
+                SubOneFromPolynomial(q, plaintextSpace);
+                SetPolynomialCoefficient(r, u, 1, plaintextSpace);
+
+                auto result = evalPatersonStockmeyer(q, t / 2, 0);
+                auto tmp    = precomp.giantPowers[u / babyStepCount];
+                if (delta != 0)
+                    tmp = SetUniversalBGVResultMetadata(EvalMult(tmp, precomp.babyPowers[delta]), ciphertext,
+                                                        plaintextSpace);
+                result = SetUniversalBGVResultMetadata(EvalMult(result, tmp), ciphertext, plaintextSpace);
+
+                auto rValue = evalRecursive(r);
+                return SetUniversalBGVResultMetadata(EvalAdd(result, rValue), ciphertext, plaintextSpace);
+            };
+
+            auto result = (giantStepCount == NextPowerOfTwo(giantStepCount)) ? evalDegPowerOfTwo(poly) :
+                                                                               evalRecursive(poly);
+            if (giantStepCount != NextPowerOfTwo(giantStepCount)) {
+                if (topCoefficient != 1)
+                    result = multiplyByConstant(result, ModToBalanced(topCoefficient, plaintextSpace));
+                if (extraCoefficient != 0) {
+                    auto topTerm = multiplyByConstant(precomp.giantPowers[giantStepCount],
+                                                       ModToBalanced(extraCoefficient, plaintextSpace));
+                    result = SetUniversalBGVResultMetadata(EvalSub(result, topTerm), ciphertext, plaintextSpace);
+                }
+            }
+            return SetUniversalBGVResultMetadata(result, ciphertext, plaintextSpace);
+        }
+
+        Ciphertext<Element> result;
+        const size_t blockSize = plan.babyStepCount;
+        const size_t blockCount = degree / blockSize + 1;
+        for (size_t block = 0; block < blockCount; ++block) {
+            const size_t blockStart = block * blockSize;
+            const size_t blockEnd   = std::min(degree, blockStart + blockSize - 1);
+
+            Ciphertext<Element> blockValue;
+            if (block > 0 && coefficients[blockStart] != 0)
+                addTerm(result, multiplyByConstant(precomp.giantPowers[block], coefficients[blockStart]));
+
+            for (size_t exponent = blockStart + 1; exponent <= blockEnd; ++exponent) {
+                if (coefficients[exponent] == 0)
+                    continue;
+
+                const size_t babyExponent = exponent - blockStart;
+                auto term                 = multiplyByConstant(precomp.babyPowers[babyExponent],
+                                                               coefficients[exponent]);
+                addTerm(blockValue, term);
+            }
+
+            if (!blockValue)
+                continue;
+
+            if (block == 0)
+                addTerm(result, blockValue);
+            else
+                addTerm(result, SetUniversalBGVResultMetadata(EvalMult(blockValue, precomp.giantPowers[block]),
+                                                              ciphertext, plaintextSpace));
+        }
+
+        if (!result)
+            OPENFHE_THROW("polynomial must have a nonzero coefficient");
+        if (coefficients[0] != 0) {
+            auto constant = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(coefficients[0], numSlots), result,
+                                                            plaintextSpace);
+            result = EvalAdd(result, constant);
+        }
+        return SetUniversalBGVResultMetadata(result, ciphertext, plaintextSpace);
+    }
+
+    std::vector<Ciphertext<Element>> EvalPowerSeriesPolynomialsWithPrecomp(
+        ConstCiphertext<Element>& ciphertext, const std::vector<std::vector<int64_t>>& coefficientSets,
+        uint32_t numSlots, bool allowOddTransform = true) const {
+        if (coefficientSets.empty())
+            return {};
+
+        size_t maxDegree = 0;
+        for (const auto& coefficients : coefficientSets)
+            maxDegree = std::max(maxDegree, PolynomialDegree(coefficients));
+
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext);
+        auto plan                     = MakePSPlan(maxDegree, plaintextSpace);
+        auto precomp                  = PrecomputePowers(ciphertext, plan);
+
+        std::vector<Ciphertext<Element>> results;
+        results.reserve(coefficientSets.size());
+        for (const auto& coefficients : coefficientSets)
+            results.push_back(EvalPowerSeriesPolynomialWithPrecomp(ciphertext, coefficients, numSlots, precomp,
+                                                                   allowOddTransform));
+        return results;
+    }
+
+    Ciphertext<Element> EvalPowerSeriesPolynomial(ConstCiphertext<Element>& ciphertext,
+                                                  const std::vector<int64_t>& coefficients,
+                                                  uint32_t numSlots) const {
+        return EvalPowerSeriesPolynomialsWithPrecomp(ciphertext, {coefficients}, numSlots).front();
+    }
+
+    void ValidateUniversalBGVComparisonInputs(ConstCiphertext<Element>& ciphertext1,
+                                              ConstCiphertext<Element>& ciphertext2, uint32_t& numSlots,
+                                              const std::string& functionName) const {
+        VerifyBFVOrBGVScheme(functionName);
+        TypeCheck(ciphertext1, ciphertext2);
+
+        const uint64_t plaintextModulus1 = GetCiphertextPlaintextSpace(ciphertext1);
+        const uint64_t plaintextModulus2 = GetCiphertextPlaintextSpace(ciphertext2);
+        if (plaintextModulus1 != plaintextModulus2)
+            OPENFHE_THROW(functionName + " requires ciphertexts with the same effective plaintext space");
+
+        uint64_t base      = 0;
+        uint32_t exponent  = 0;
+        if (!GetPrimePowerBaseAndExponent(plaintextModulus1, base, exponent))
+            OPENFHE_THROW(functionName + " requires a prime-power plaintext space");
+        if (base > 257)
+            OPENFHE_THROW(functionName + " currently supports plaintext prime base <= 257");
+        const auto& evalKeyVec = CryptoContextImpl<Element>::GetEvalMultKeyVector(ciphertext1->GetKeyTag());
+        if (evalKeyVec.empty())
+            OPENFHE_THROW("Evaluation key has not been generated for " + functionName);
+
+        if (numSlots == 0)
+            numSlots = GetEncodingParams()->GetBatchSize();
+        if (numSlots == 0)
+            OPENFHE_THROW(functionName + " requires numSlots > 0 or a nonzero batch size");
+    }
+
+    void ValidateUniversalBGVDigitComparisonInputs(const std::vector<Ciphertext<Element>>& ciphertexts1,
+                                                   const std::vector<Ciphertext<Element>>& ciphertexts2,
+                                                   uint32_t& numSlots,
+                                                   const std::string& functionName) const {
+        VerifyBFVOrBGVScheme(functionName);
+
+        if (ciphertexts1.empty())
+            OPENFHE_THROW(functionName + " requires at least one digit ciphertext");
+        if (ciphertexts1.size() != ciphertexts2.size())
+            OPENFHE_THROW(functionName + " requires the same number of left and right digit ciphertexts");
+
+        for (size_t i = 0; i < ciphertexts1.size(); ++i) {
+            if (!ciphertexts1[i] || !ciphertexts2[i])
+                OPENFHE_THROW(functionName + " received a null digit ciphertext");
+            TypeCheck(ciphertexts1[i], ciphertexts2[i]);
+            TypeCheck(ciphertexts1[0], ciphertexts1[i]);
+            TypeCheck(ciphertexts1[0], ciphertexts2[i]);
+        }
+
+        const uint64_t plaintextModulus = GetCiphertextPlaintextSpace(ciphertexts1[0]);
+        if (!IsPrimePlaintextModulus(plaintextModulus))
+            OPENFHE_THROW(functionName + " requires prime-field digit ciphertexts");
+        if (plaintextModulus > 257)
+            OPENFHE_THROW(functionName + " currently supports plaintext prime base <= 257");
+        for (size_t i = 0; i < ciphertexts1.size(); ++i) {
+            if (GetCiphertextPlaintextSpace(ciphertexts1[i]) != plaintextModulus ||
+                GetCiphertextPlaintextSpace(ciphertexts2[i]) != plaintextModulus) {
+                OPENFHE_THROW(functionName + " requires all digit ciphertexts to have the same prime plaintext space");
+            }
+        }
+
+        const auto& evalKeyVec = CryptoContextImpl<Element>::GetEvalMultKeyVector(ciphertexts1[0]->GetKeyTag());
+        if (evalKeyVec.empty())
+            OPENFHE_THROW("Evaluation key has not been generated for " + functionName);
+
+        if (numSlots == 0)
+            numSlots = GetEncodingParams()->GetBatchSize();
+        if (numSlots == 0)
+            OPENFHE_THROW(functionName + " requires numSlots > 0 or a nonzero batch size");
+    }
+
+    void EvalUniversalBGVDivideByPInPlace(Ciphertext<Element>& ciphertext, uint64_t base) const {
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext);
+        if (plaintextSpace % base != 0 || plaintextSpace <= base)
+            OPENFHE_THROW("ciphertext plaintext space is not divisible by p");
+
+        for (auto& part : ciphertext->GetElements()) {
+            std::vector<NativeInteger> inverses;
+            inverses.reserve(part.GetNumOfElements());
+            for (const auto& towerParams : part.GetParams()->GetParams()) {
+                const NativeInteger modulus = towerParams->GetModulus();
+                inverses.push_back(NativeInteger(base).ModInverse(modulus));
+            }
+            part = part.Times(inverses);
+        }
+        ciphertext->SetPlaintextSpace(plaintextSpace / base);
+    }
+
+    std::vector<Ciphertext<Element>> EvalUniversalBGVReduce(ConstCiphertext<Element>& ciphertext, uint64_t base,
+                                                            uint32_t exponent, uint32_t numSlots,
+                                                            bool outputPrimeDigits) const {
+        std::vector<Ciphertext<Element>> digits(exponent);
+        auto tmp = ciphertext->Clone();
+        const uint64_t originalPlaintextSpace = PowUInt(base, exponent);
+        uint64_t currentPlaintextSpace = originalPlaintextSpace;
+        tmp->SetPlaintextSpace(currentPlaintextSpace);
+
+        for (uint32_t i = 0; i < exponent; ++i) {
+            const uint32_t currentExponent = exponent - i;
+            const auto coefficients        = UniversalBGVLowestDigitRetainPolynomial(base, currentExponent);
+            auto digit = EvalPowerSeriesPolynomial(tmp, coefficients, numSlots);
+            if (outputPrimeDigits) {
+                digits[i] = EvalUniversalBGVChangeModToP(digit, base);
+            }
+            else {
+                auto nativeDigit = digit->Clone();
+                nativeDigit->SetPlaintextSpace(originalPlaintextSpace);
+                auto outputDigit = EvalPowerSeriesPolynomial(nativeDigit,
+                                                             UniversalBGVLowestDigitRetainPolynomial(base, exponent),
+                                                             numSlots);
+                outputDigit->SetPlaintextSpace(originalPlaintextSpace);
+                digits[i] = outputDigit;
+            }
+
+            if (i + 1 < exponent) {
+                tmp = EvalSub(tmp, digit);
+                tmp->SetPlaintextSpace(currentPlaintextSpace);
+                EvalUniversalBGVDivideByPInPlace(tmp, base);
+                currentPlaintextSpace /= base;
+                tmp->SetPlaintextSpace(currentPlaintextSpace);
+            }
+        }
+
+        return digits;
+    }
+
+    void EvalUniversalBGVIncrementalProduct(std::vector<Ciphertext<Element>>& values, size_t begin, size_t count,
+                                            uint64_t plaintextSpace) const {
+        if (count <= 1)
+            return;
+
+        size_t firstCount = 1;
+        while ((firstCount << 1) < count)
+            firstCount <<= 1;
+
+        EvalUniversalBGVIncrementalProduct(values, begin, firstCount, plaintextSpace);
+        EvalUniversalBGVIncrementalProduct(values, begin + firstCount, count - firstCount, plaintextSpace);
+
+        const auto firstProduct = values[begin + firstCount - 1];
+        for (size_t i = begin + firstCount; i < begin + count; ++i) {
+            values[i] = EvalMult(values[i], firstProduct);
+            values[i]->SetPlaintextSpace(plaintextSpace);
+        }
+    }
+
+    Ciphertext<Element> EvalUniversalBGVTotalProduct(const std::vector<Ciphertext<Element>>& values, size_t begin,
+                                                     size_t count, uint64_t plaintextSpace) const {
+        if (count == 1)
+            return values[begin];
+        if (count == 2) {
+            auto result = EvalMult(values[begin], values[begin + 1]);
+            result->SetPlaintextSpace(plaintextSpace);
+            return result;
+        }
+
+        size_t firstCount = 1;
+        while ((firstCount << 1) < count)
+            firstCount <<= 1;
+
+        auto lhs = EvalUniversalBGVTotalProduct(values, begin, firstCount, plaintextSpace);
+        auto rhs = EvalUniversalBGVTotalProduct(values, begin + firstCount, count - firstCount, plaintextSpace);
+        auto result = EvalMult(lhs, rhs);
+        result->SetPlaintextSpace(plaintextSpace);
+        return result;
+    }
+
+    std::pair<Ciphertext<Element>, Ciphertext<Element>> EvalUniversalBGVLessAndEqualZeroPrimeDigit(
+        ConstCiphertext<Element>& ciphertext, uint32_t numSlots) const {
+        const uint64_t plaintextModulus = GetCiphertextPlaintextSpace(ciphertext);
+        auto lessCoefficients = UniversalBGVLessThanZeroPolynomial(plaintextModulus);
+        std::vector<int64_t> equalCoefficients(plaintextModulus, 0);
+        equalCoefficients[0]                    = 1;
+        equalCoefficients[plaintextModulus - 1] = -1;
+
+        if (plaintextModulus <= 3) {
+            auto results = EvalPowerSeriesPolynomialsWithPrecomp(ciphertext, {lessCoefficients, equalCoefficients},
+                                                                 numSlots);
+            results[0]->SetPlaintextSpace(plaintextModulus);
+            results[1]->SetPlaintextSpace(plaintextModulus);
+            return {results[0], results[1]};
+        }
+
+        const int64_t topLessCoefficient = lessCoefficients[plaintextModulus - 1];
+        lessCoefficients[plaintextModulus - 1] = 0;
+
+        std::vector<int64_t> reducedLessCoefficients((plaintextModulus + 1) / 2, 0);
+        for (size_t exponent = 1; exponent + 1 < plaintextModulus; exponent += 2)
+            reducedLessCoefficients[(exponent - 1) / 2] = lessCoefficients[exponent];
+
+        const size_t topPowerDegree = (plaintextModulus - 1) / 2;
+        std::vector<int64_t> topPowerCoefficients(topPowerDegree + 1, 0);
+        topPowerCoefficients[topPowerDegree] = 1;
+
+        auto squared = SetUniversalBGVResultMetadata(EvalMult(ciphertext, ciphertext), ciphertext, plaintextModulus);
+        auto results = EvalPowerSeriesPolynomialsWithPrecomp(squared, {reducedLessCoefficients, topPowerCoefficients},
+                                                             numSlots);
+        auto less    = EvalMult(ciphertext, results[0]);
+        less->SetPlaintextSpace(plaintextModulus);
+
+        auto topLessPlaintext = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(topLessCoefficient, numSlots),
+                                                                results[1], plaintextModulus);
+        auto topLessTerm      = EvalMult(results[1], topLessPlaintext);
+        topLessTerm->SetPlaintextSpace(plaintextModulus);
+        less = EvalAdd(less, topLessTerm);
+        less->SetPlaintextSpace(plaintextModulus);
+
+        auto one   = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(1, numSlots), results[1],
+                                                     plaintextModulus);
+        auto equal = EvalSub(one, results[1]);
+        equal->SetPlaintextSpace(plaintextModulus);
+        return {less, equal};
+    }
+
+    std::pair<Ciphertext<Element>, Ciphertext<Element>> EvalUniversalBGVLessAndEqualZeroFromDigits(
+        const std::vector<Ciphertext<Element>>& digits, uint64_t base, uint32_t numSlots) const {
+        std::vector<Ciphertext<Element>> less(digits.size());
+        std::vector<Ciphertext<Element>> equal(digits.size());
+        for (size_t i = 0; i < digits.size(); ++i) {
+            auto lessAndEqual = EvalUniversalBGVLessAndEqualZeroPrimeDigit(digits[i], numSlots);
+            less[i]           = lessAndEqual.first;
+            equal[i]          = lessAndEqual.second;
+        }
+
+        auto lessResult = less.back();
+        if (digits.size() > 1) {
+            std::vector<Ciphertext<Element>> suffixEqual;
+            suffixEqual.reserve(digits.size() - 1);
+            for (size_t i = digits.size() - 1; i > 0; --i)
+                suffixEqual.push_back(equal[i]);
+            EvalUniversalBGVIncrementalProduct(suffixEqual, 0, suffixEqual.size(), base);
+
+            for (size_t i = 0; i + 1 < digits.size(); ++i) {
+                auto next = EvalMult(suffixEqual[digits.size() - 2 - i], less[i]);
+                next->SetPlaintextSpace(base);
+                lessResult = EvalAdd(lessResult, next);
+                lessResult->SetPlaintextSpace(base);
+            }
+        }
+
+        auto equalResult = equal.size() == 1 ? equal[0] : EvalUniversalBGVTotalProduct(equal, 0, equal.size(), base);
+        equalResult->SetPlaintextSpace(base);
+        return {lessResult, equalResult};
+    }
+
+    std::pair<Ciphertext<Element>, Ciphertext<Element>> EvalUniversalBGVLessAndEqual(
+        ConstCiphertext<Element>& ciphertext1, ConstCiphertext<Element>& ciphertext2, uint32_t numSlots) const {
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext1);
+        uint64_t base                 = 0;
+        uint32_t exponent             = 0;
+        GetPrimePowerBaseAndExponent(plaintextSpace, base, exponent);
+
+        auto difference = EvalSub(ciphertext1, ciphertext2);
+        difference->SetPlaintextSpace(plaintextSpace);
+
+        if (exponent == 1)
+            return EvalUniversalBGVLessAndEqualZeroPrimeDigit(difference, numSlots);
+
+        auto digits       = EvalUniversalBGVReduce(difference, base, exponent, numSlots, true);
+        auto lessAndEqual = EvalUniversalBGVLessAndEqualZeroFromDigits(digits, base, numSlots);
+        auto less         = EvalUniversalBGVRaiseModToPrimePower(lessAndEqual.first, base, exponent, numSlots,
+                                                                 ciphertext1);
+        auto equal        = EvalUniversalBGVRaiseModToPrimePower(lessAndEqual.second, base, exponent, numSlots,
+                                                                 ciphertext1);
+        return {less, equal};
     }
 
     void SetKSTechniqueInScheme();
@@ -464,6 +1565,15 @@ protected:
 #endif
 
 public:
+    struct UniversalBGVComparisonResult {
+        Ciphertext<Element> lessThan;
+        Ciphertext<Element> greaterThan;
+        Ciphertext<Element> equal;
+        Ciphertext<Element> notEqual;
+        Ciphertext<Element> lessThanOrEqual;
+        Ciphertext<Element> greaterThanOrEqual;
+    };
+
 #ifdef DEBUG_KEY
     /**
     * SetPrivateKey() stores the private key in the crypto context.
@@ -1260,6 +2370,7 @@ public:
             ciphertext->SetNoiseScaleDeg(plaintext->GetNoiseScaleDeg());
             ciphertext->SetScalingFactor(plaintext->GetScalingFactor());
             ciphertext->SetScalingFactorInt(plaintext->GetScalingFactorInt());
+            ciphertext->SetPlaintextSpace(this->GetCryptoParameters()->GetPlaintextModulus());
             ciphertext->SetEncodingType(plaintext->GetEncodingType());
         }
 
@@ -1297,6 +2408,7 @@ public:
             ciphertext->SetNoiseScaleDeg(plaintext->GetNoiseScaleDeg());
             ciphertext->SetScalingFactor(plaintext->GetScalingFactor());
             ciphertext->SetScalingFactorInt(plaintext->GetScalingFactorInt());
+            ciphertext->SetPlaintextSpace(this->GetCryptoParameters()->GetPlaintextModulus());
             ciphertext->SetEncodingType(plaintext->GetEncodingType());
         }
 
@@ -1876,6 +2988,270 @@ public:
             OPENFHE_THROW("Evaluation key has not been generated for EvalMult");
 
         return GetScheme()->EvalMult(ciphertext1, ciphertext2, evalKeyVec[0]);
+    }
+
+    /**
+    * @brief Extract balanced base-p digits for a BFV/BGV ciphertext over a prime-power plaintext space.
+    *
+    * The returned digit ciphertexts are least-significant digit first. For plaintext space p^r, each digit is encoded
+    * as a balanced representative in [-(p-1)/2, ..., (p-1)/2] while remaining in the ciphertext's native plaintext
+    * space so it can be decoded with the public OpenFHE decrypt API. The comparison path uses an internal Z_p digit
+    * view before raising the result back to p^r.
+    */
+    std::vector<Ciphertext<Element>> EvalUniversalBGVReduceDigits(ConstCiphertext<Element>& ciphertext,
+                                                                  uint32_t numSlots = 0) const {
+        VerifyBFVOrBGVScheme(__func__);
+        if (!ciphertext)
+            OPENFHE_THROW("EvalUniversalBGVReduceDigits received a null ciphertext");
+
+        uint64_t base     = 0;
+        uint32_t exponent = 0;
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext);
+        if (!GetPrimePowerBaseAndExponent(plaintextSpace, base, exponent))
+            OPENFHE_THROW("EvalUniversalBGVReduceDigits requires a prime-power plaintext space");
+        if (exponent == 1)
+            return {ciphertext->Clone()};
+        const auto& evalKeyVec = CryptoContextImpl<Element>::GetEvalMultKeyVector(ciphertext->GetKeyTag());
+        if (evalKeyVec.empty())
+            OPENFHE_THROW("Evaluation key has not been generated for EvalUniversalBGVReduceDigits");
+
+        if (numSlots == 0)
+            numSlots = GetEncodingParams()->GetBatchSize();
+        if (numSlots == 0)
+            OPENFHE_THROW("EvalUniversalBGVReduceDigits requires numSlots > 0 or a nonzero batch size");
+
+        return EvalUniversalBGVReduce(ciphertext, base, exponent, numSlots, false);
+    }
+
+    /**
+    * @brief Extract balanced base-p digits over the strict prime plaintext space Z_p.
+    *
+    * The returned digit ciphertexts are least-significant digit first and carry effective plaintext space p. This is the
+    * faithful Universal-BGV reduction view used by comparison: Z_{p^r} -> Z_p. These ciphertexts are intended for
+    * Universal-BGV digit APIs and for raising/composition inside this context. The regular OpenFHE decrypt path still
+    * decodes packed plaintexts with the context's encoding parameters, so EvalUniversalBGVReduceDigits is the
+    * decrypt-friendly public digit view for inspection.
+    */
+    std::vector<Ciphertext<Element>> EvalUniversalBGVReducePrimeDigits(ConstCiphertext<Element>& ciphertext,
+                                                                       uint32_t numSlots = 0) const {
+        VerifyBFVOrBGVScheme(__func__);
+        if (!ciphertext)
+            OPENFHE_THROW("EvalUniversalBGVReducePrimeDigits received a null ciphertext");
+
+        uint64_t base     = 0;
+        uint32_t exponent = 0;
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(ciphertext);
+        if (!GetPrimePowerBaseAndExponent(plaintextSpace, base, exponent))
+            OPENFHE_THROW("EvalUniversalBGVReducePrimeDigits requires a prime-power plaintext space");
+        if (exponent == 1)
+            return {EvalUniversalBGVChangeModToP(ciphertext, base)};
+
+        const auto& evalKeyVec = CryptoContextImpl<Element>::GetEvalMultKeyVector(ciphertext->GetKeyTag());
+        if (evalKeyVec.empty())
+            OPENFHE_THROW("Evaluation key has not been generated for EvalUniversalBGVReducePrimeDigits");
+
+        if (numSlots == 0)
+            numSlots = GetEncodingParams()->GetBatchSize();
+        if (numSlots == 0)
+            OPENFHE_THROW("EvalUniversalBGVReducePrimeDigits requires numSlots > 0 or a nonzero batch size");
+
+        return EvalUniversalBGVReduce(ciphertext, base, exponent, numSlots, true);
+    }
+
+    /**
+    * @brief Universal-BGV less-than comparison for BFV/BGV packed slots.
+    *
+    * For prime plaintext spaces this evaluates the univariate comparison polynomial directly on ciphertext1 -
+    * ciphertext2. For BFV/BGV prime-power plaintext spaces p^r, it first extracts balanced base-p digits using the
+    * Chen-Han digit-retain polynomial and divide-by-p reduction, then aggregates the digit comparisons from the most
+    * significant digit to the least significant digit over Z_p, then raises the packed 0/1 result back to the
+    * ciphertext's native plaintext space.
+    *
+    * @param ciphertext1 Left operand.
+    * @param ciphertext2 Right operand.
+    * @param numSlots Number of packed slots to fill for internal constant plaintexts. If 0, the context batch size is
+    * used.
+    * @return Resulting ciphertext containing packed 0/1 comparison bits.
+    */
+    Ciphertext<Element> EvalUniversalBGVLessThan(ConstCiphertext<Element>& ciphertext1,
+                                                 ConstCiphertext<Element>& ciphertext2,
+                                                 uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+        return EvalUniversalBGVLessAndEqual(ciphertext1, ciphertext2, numSlots).first;
+    }
+
+    /**
+    * @brief Universal-BGV prime-field digit-space greater-than comparison for BFV/BGV packed slots.
+    */
+    Ciphertext<Element> EvalUniversalBGVGreaterThan(ConstCiphertext<Element>& ciphertext1,
+                                                    ConstCiphertext<Element>& ciphertext2,
+                                                    uint32_t numSlots = 0) const {
+        return EvalUniversalBGVLessThan(ciphertext2, ciphertext1, numSlots);
+    }
+
+    /**
+    * @brief Universal-BGV prime-field equality comparison for BFV/BGV packed slots.
+    *
+    * This evaluates 1 - (x - y)^(p - 1) over Z_p.
+    */
+    Ciphertext<Element> EvalUniversalBGVEqual(ConstCiphertext<Element>& ciphertext1,
+                                              ConstCiphertext<Element>& ciphertext2, uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+        return EvalUniversalBGVLessAndEqual(ciphertext1, ciphertext2, numSlots).second;
+    }
+
+    /**
+    * @brief Universal-BGV prime-field digit-space not-equal comparison for BFV/BGV packed slots.
+    */
+    Ciphertext<Element> EvalUniversalBGVNotEqual(ConstCiphertext<Element>& ciphertext1,
+                                                 ConstCiphertext<Element>& ciphertext2,
+                                                 uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+
+        auto equal = EvalUniversalBGVEqual(ciphertext1, ciphertext2, numSlots);
+        auto one   = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(1, numSlots), equal,
+                                                     GetCiphertextPlaintextSpace(equal));
+        auto result = EvalSub(one, equal);
+        result->SetPlaintextSpace(GetCiphertextPlaintextSpace(equal));
+        return result;
+    }
+
+    /**
+    * @brief Universal-BGV prime-field digit-space less-than-or-equal comparison for BFV/BGV packed slots.
+    */
+    Ciphertext<Element> EvalUniversalBGVLessThanOrEqual(ConstCiphertext<Element>& ciphertext1,
+                                                        ConstCiphertext<Element>& ciphertext2,
+                                                        uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+
+        auto greater = EvalUniversalBGVGreaterThan(ciphertext1, ciphertext2, numSlots);
+        auto one     = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(1, numSlots), greater,
+                                                       GetCiphertextPlaintextSpace(greater));
+        auto result   = EvalSub(one, greater);
+        result->SetPlaintextSpace(GetCiphertextPlaintextSpace(greater));
+        return result;
+    }
+
+    /**
+    * @brief Universal-BGV prime-field digit-space greater-than-or-equal comparison for BFV/BGV packed slots.
+    */
+    Ciphertext<Element> EvalUniversalBGVGreaterThanOrEqual(ConstCiphertext<Element>& ciphertext1,
+                                                           ConstCiphertext<Element>& ciphertext2,
+                                                           uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+
+        auto less = EvalUniversalBGVLessThan(ciphertext1, ciphertext2, numSlots);
+        auto one  = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(1, numSlots), less,
+                                                    GetCiphertextPlaintextSpace(less));
+        auto result = EvalSub(one, less);
+        result->SetPlaintextSpace(GetCiphertextPlaintextSpace(less));
+        return result;
+    }
+
+    /**
+    * @brief Fused Universal-BGV comparison for BFV/BGV packed slots.
+    *
+    * Computes less-than and equality once, then derives the remaining four predicates. For prime-power plaintext spaces,
+    * this avoids repeated digit reduction and repeated raising to the native plaintext space when several comparison
+    * predicates are needed for the same pair of ciphertexts.
+    */
+    UniversalBGVComparisonResult EvalUniversalBGVCompare(ConstCiphertext<Element>& ciphertext1,
+                                                         ConstCiphertext<Element>& ciphertext2,
+                                                         uint32_t numSlots = 0) const {
+        ValidateUniversalBGVComparisonInputs(ciphertext1, ciphertext2, numSlots, __func__);
+
+        auto lessAndEqual = EvalUniversalBGVLessAndEqual(ciphertext1, ciphertext2, numSlots);
+        auto less         = lessAndEqual.first;
+        auto equal        = lessAndEqual.second;
+
+        const uint64_t resultPlaintextSpace = GetCiphertextPlaintextSpace(less);
+        auto one = MakeUniversalBGVPackedPlaintext(RepeatPackedConstant(1, numSlots), less, resultPlaintextSpace);
+
+        auto notEqual = EvalSub(one, equal);
+        notEqual->SetPlaintextSpace(resultPlaintextSpace);
+
+        auto greaterThan = EvalSub(notEqual, less);
+        greaterThan->SetPlaintextSpace(resultPlaintextSpace);
+
+        auto lessThanOrEqual = EvalSub(one, greaterThan);
+        lessThanOrEqual->SetPlaintextSpace(resultPlaintextSpace);
+
+        auto greaterThanOrEqual = EvalSub(one, less);
+        greaterThanOrEqual->SetPlaintextSpace(resultPlaintextSpace);
+
+        return {less, greaterThan, equal, notEqual, lessThanOrEqual, greaterThanOrEqual};
+    }
+
+    /**
+    * @brief Universal-BGV digit-vector less-than comparison for BFV/BGV packed slots.
+    *
+    * The digit vectors are interpreted as least-significant digit first, matching the digit order produced by the
+    * Universal-BGV reduction routine. Each digit ciphertext must encrypt a balanced Z_p digit in every slot, and each
+    * per-digit difference must be in the balanced range accepted by EvalUniversalBGVLessThan. The comparison aggregates
+    * high-digit equality with HElib-style suffix products and gates each lower-digit less-than predicate by the
+    * corresponding high-digit equality product.
+    */
+    Ciphertext<Element> EvalUniversalBGVDigitLessThan(const std::vector<Ciphertext<Element>>& ciphertexts1,
+                                                      const std::vector<Ciphertext<Element>>& ciphertexts2,
+                                                      uint32_t numSlots = 0) const {
+        ValidateUniversalBGVDigitComparisonInputs(ciphertexts1, ciphertexts2, numSlots, __func__);
+
+        std::vector<Ciphertext<Element>> less(ciphertexts1.size());
+        std::vector<Ciphertext<Element>> equal(ciphertexts1.size());
+        for (size_t i = 0; i < ciphertexts1.size(); ++i) {
+            auto lessAndEqual = EvalUniversalBGVLessAndEqual(ciphertexts1[i], ciphertexts2[i], numSlots);
+            less[i]           = lessAndEqual.first;
+            equal[i]          = lessAndEqual.second;
+        }
+
+        auto result = less.back();
+        if (ciphertexts1.size() == 1)
+            return result;
+
+        const uint64_t plaintextSpace = GetCiphertextPlaintextSpace(result);
+        std::vector<Ciphertext<Element>> suffixEqual;
+        suffixEqual.reserve(ciphertexts1.size() - 1);
+        for (size_t i = ciphertexts1.size() - 1; i > 0; --i)
+            suffixEqual.push_back(equal[i]);
+        EvalUniversalBGVIncrementalProduct(suffixEqual, 0, suffixEqual.size(), plaintextSpace);
+
+        for (size_t i = 0; i + 1 < ciphertexts1.size(); ++i) {
+            auto gatedLess = EvalMult(suffixEqual[ciphertexts1.size() - 2 - i], less[i]);
+            gatedLess->SetPlaintextSpace(plaintextSpace);
+            result = EvalAdd(result, gatedLess);
+            result->SetPlaintextSpace(plaintextSpace);
+        }
+
+        return result;
+    }
+
+    /**
+    * @brief Universal-BGV digit-vector greater-than comparison for BFV/BGV packed slots.
+    */
+    Ciphertext<Element> EvalUniversalBGVDigitGreaterThan(const std::vector<Ciphertext<Element>>& ciphertexts1,
+                                                         const std::vector<Ciphertext<Element>>& ciphertexts2,
+                                                         uint32_t numSlots = 0) const {
+        return EvalUniversalBGVDigitLessThan(ciphertexts2, ciphertexts1, numSlots);
+    }
+
+    /**
+    * @brief Universal-BGV digit-vector equality comparison for BFV/BGV packed slots.
+    *
+    * The per-digit equality predicates are combined with a log-depth product tree.
+    */
+    Ciphertext<Element> EvalUniversalBGVDigitEqual(const std::vector<Ciphertext<Element>>& ciphertexts1,
+                                                   const std::vector<Ciphertext<Element>>& ciphertexts2,
+                                                   uint32_t numSlots = 0) const {
+        ValidateUniversalBGVDigitComparisonInputs(ciphertexts1, ciphertexts2, numSlots, __func__);
+
+        std::vector<Ciphertext<Element>> equal(ciphertexts1.size());
+        for (size_t i = 0; i < ciphertexts1.size(); ++i)
+            equal[i] = EvalUniversalBGVEqual(ciphertexts1[i], ciphertexts2[i], numSlots);
+        if (equal.size() == 1)
+            return equal[0];
+
+        auto result = EvalUniversalBGVTotalProduct(equal, 0, equal.size(), GetCiphertextPlaintextSpace(equal[0]));
+        return result;
     }
 
     /**

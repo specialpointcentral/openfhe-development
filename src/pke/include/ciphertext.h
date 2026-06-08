@@ -71,7 +71,7 @@ public:
    */
     explicit CiphertextImpl(const CryptoContext<Element>& cc, const std::string& id = "",
                             PlaintextEncodings encType = INVALID_ENCODING)
-        : CryptoObject<Element>(cc, id), m_encodingType(encType) {}
+        : CryptoObject<Element>(cc, id), m_plaintextSpace(0), m_encodingType(encType) {}
 
     /**
    * Construct a new ciphertext from the parameters of a given public key
@@ -79,7 +79,7 @@ public:
    * @param k key whose CryptoObject parameters will get cloned
    */
     explicit CiphertextImpl(const std::shared_ptr<Key<Element>>& k)
-        : CryptoObject<Element>(k->GetCryptoContext(), k->GetKeyTag()) {}
+        : CryptoObject<Element>(k->GetCryptoContext(), k->GetKeyTag()), m_plaintextSpace(0) {}
 
     /**
    * Copy constructor
@@ -95,6 +95,7 @@ public:
           m_noiseScaleDeg(ct->m_noiseScaleDeg),
           m_scalingFactor(ct->m_scalingFactor),
           m_scalingFactorInt(ct->m_scalingFactorInt),
+          m_plaintextSpace(ct->m_plaintextSpace),
           m_encodingType(ct->m_encodingType),
           m_metadataMap(ct->m_metadataMap) {}
 
@@ -112,6 +113,7 @@ public:
           m_noiseScaleDeg(std::move(ct->m_noiseScaleDeg)),
           m_scalingFactor(std::move(ct->m_scalingFactor)),
           m_scalingFactorInt(std::move(ct->m_scalingFactorInt)),
+          m_plaintextSpace(std::move(ct->m_plaintextSpace)),
           m_encodingType(std::move(ct->m_encodingType)),
           m_metadataMap(std::move(ct->m_metadataMap)) {}
 
@@ -285,6 +287,24 @@ public:
     }
 
     /**
+   * Get the effective plaintext space of this ciphertext.
+   *
+   * This is normally the crypto context plaintext modulus. Some BGV algorithms,
+   * including digit extraction used by Universal-BGV comparison, temporarily
+   * reduce the plaintext space of a ciphertext from p^r to p^{r-1}, ..., p.
+   */
+    PlaintextModulus GetPlaintextSpace() const {
+        return m_plaintextSpace;
+    }
+
+    /**
+   * Set the effective plaintext space of this ciphertext.
+   */
+    void SetPlaintextSpace(PlaintextModulus plaintextSpace) {
+        m_plaintextSpace = plaintextSpace;
+    }
+
+    /**
    * Get the number of slots of the ciphertext.
    */
     uint32_t GetSlots() const {
@@ -395,6 +415,7 @@ public:
         ct->m_noiseScaleDeg    = m_noiseScaleDeg;
         ct->m_scalingFactor    = m_scalingFactor;
         ct->m_scalingFactorInt = m_scalingFactorInt;
+        ct->m_plaintextSpace   = m_plaintextSpace;
         *(ct->m_metadataMap)   = *(m_metadataMap);
         return ct;
     }
@@ -419,6 +440,8 @@ public:
         if (m_scalingFactor != rhs.m_scalingFactor)
             return false;
         if (m_scalingFactorInt != rhs.m_scalingFactorInt)
+            return false;
+        if (m_plaintextSpace != rhs.m_plaintextSpace)
             return false;
         if (m_encodingType != rhs.m_encodingType)
             return false;
@@ -464,6 +487,7 @@ public:
         ar(cereal::make_nvp("d", m_noiseScaleDeg));
         ar(cereal::make_nvp("s", m_scalingFactor));
         ar(cereal::make_nvp("si", m_scalingFactorInt));
+        ar(cereal::make_nvp("ps", m_plaintextSpace));
         ar(cereal::make_nvp("e", m_encodingType));
         ar(cereal::make_nvp("m", m_metadataMap));
     }
@@ -481,6 +505,10 @@ public:
         ar(cereal::make_nvp("d", m_noiseScaleDeg));
         ar(cereal::make_nvp("s", m_scalingFactor));
         ar(cereal::make_nvp("si", m_scalingFactorInt));
+        if (version >= 2)
+            ar(cereal::make_nvp("ps", m_plaintextSpace));
+        else
+            m_plaintextSpace = 0;
         ar(cereal::make_nvp("e", m_encodingType));
         ar(cereal::make_nvp("m", m_metadataMap));
     }
@@ -489,7 +517,7 @@ public:
         return "Ciphertext";
     }
     static uint32_t SerializedVersion() {
-        return 1;
+        return 2;
     }
 
 private:
@@ -510,6 +538,8 @@ private:
     double m_scalingFactor{1.0};
 
     NativeInteger m_scalingFactorInt{1};
+
+    PlaintextModulus m_plaintextSpace{0};
 
     // how was this Ciphertext encoded?
     PlaintextEncodings m_encodingType{INVALID_ENCODING};

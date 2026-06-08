@@ -34,7 +34,9 @@
 #include "UnitTestCryptoContext.h"
 #include "UnitTestMetadataTest.h"
 #include "UnitTestUtils.h"
+#include "gen-cryptocontext.h"
 
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -1158,3 +1160,1006 @@ TEST_P(UTBGVRNS, BGVRNS) {
 }
 
 INSTANTIATE_TEST_SUITE_P(UnitTests, UTBGVRNS, ::testing::ValuesIn(testCasesUTBGVRNS), testName);
+
+static int64_t ModPositive(int64_t value, uint64_t modulus) {
+    int64_t result = value % static_cast<int64_t>(modulus);
+    if (result < 0)
+        result += static_cast<int64_t>(modulus);
+    return result;
+}
+
+static std::vector<int64_t> MakeQuarticValues(size_t slots, uint64_t base) {
+    const uint64_t modulus = base * base * base * base;
+    const int64_t center = static_cast<int64_t>(base / 2);
+    std::vector<int64_t> values(slots);
+
+    for (size_t i = 0; i < slots; ++i) {
+        const int64_t digit0 = static_cast<int64_t>(i % base) - center;
+        const int64_t digit1 = static_cast<int64_t>((2 * i + 1) % base) - center;
+        const int64_t digit2 = static_cast<int64_t>((3 * i + 2) % base) - center;
+        const int64_t digit3 = static_cast<int64_t>((5 * i + 3) % base) - center;
+        const int64_t value = digit0 + base * digit1 + base * base * digit2 + base * base * base * digit3;
+        values[i] = ModPositive(value, modulus);
+    }
+
+    return values;
+}
+
+static std::vector<std::vector<int64_t>> MakeQuarticDigits(size_t slots, uint64_t base) {
+    const int64_t center = static_cast<int64_t>(base / 2);
+    std::vector<std::vector<int64_t>> digits(4, std::vector<int64_t>(slots));
+
+    for (size_t i = 0; i < slots; ++i) {
+        digits[0][i] = static_cast<int64_t>(i % base) - center;
+        digits[1][i] = static_cast<int64_t>((2 * i + 1) % base) - center;
+        digits[2][i] = static_cast<int64_t>((3 * i + 2) % base) - center;
+        digits[3][i] = static_cast<int64_t>((5 * i + 3) % base) - center;
+    }
+
+    return digits;
+}
+
+static std::vector<int64_t> MakeCubicValues(size_t slots, uint64_t base) {
+    const uint64_t modulus = base * base * base;
+    const int64_t center = static_cast<int64_t>(base / 2);
+    std::vector<int64_t> values(slots);
+
+    for (size_t i = 0; i < slots; ++i) {
+        const int64_t digit0 = static_cast<int64_t>(i % base) - center;
+        const int64_t digit1 = static_cast<int64_t>((2 * i + 1) % base) - center;
+        const int64_t digit2 = static_cast<int64_t>((3 * i + 2) % base) - center;
+        const int64_t value  = digit0 + base * digit1 + base * base * digit2;
+        values[i] = ModPositive(value, modulus);
+    }
+
+    return values;
+}
+
+static std::vector<std::vector<int64_t>> MakeCubicDigits(size_t slots, uint64_t base) {
+    const int64_t center = static_cast<int64_t>(base / 2);
+    std::vector<std::vector<int64_t>> digits(3, std::vector<int64_t>(slots));
+
+    for (size_t i = 0; i < slots; ++i) {
+        digits[0][i] = static_cast<int64_t>(i % base) - center;
+        digits[1][i] = static_cast<int64_t>((2 * i + 1) % base) - center;
+        digits[2][i] = static_cast<int64_t>((3 * i + 2) % base) - center;
+    }
+
+    return digits;
+}
+
+static std::vector<int64_t> ExpectedComparison(const std::vector<int64_t>& lhs, const std::vector<int64_t>& rhs,
+                                               const std::string& op) {
+    std::vector<int64_t> expected(lhs.size());
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        if (op == "lt")
+            expected[i] = lhs[i] < rhs[i] ? 1 : 0;
+        else if (op == "gt")
+            expected[i] = lhs[i] > rhs[i] ? 1 : 0;
+        else
+            expected[i] = lhs[i] == rhs[i] ? 1 : 0;
+    }
+    return expected;
+}
+
+static std::vector<int64_t> MakeShiftedComparisonValues(const std::vector<int64_t>& lhs, uint64_t modulus,
+                                                        int64_t shift) {
+    std::vector<int64_t> rhs(lhs.size());
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        if (i % 5 == 0)
+            rhs[i] = lhs[i];
+        else if (i % 2 == 0)
+            rhs[i] = ModPositive(lhs[i] + shift, modulus);
+        else
+            rhs[i] = ModPositive(lhs[i] - shift, modulus);
+    }
+    return rhs;
+}
+
+static std::vector<int64_t> MakeLargePrimeFieldValues(size_t slots, uint64_t modulus) {
+    std::vector<int64_t> values(slots);
+    for (size_t i = 0; i < slots; ++i)
+        values[i] = 28 + static_cast<int64_t>((2 * i + 17) % (modulus - 56));
+    return values;
+}
+
+template <typename Func>
+static auto MeasureUniversalBGVOperation(const std::string& label, Func&& func) {
+    const auto start = std::chrono::steady_clock::now();
+    auto result      = func();
+    const auto end   = std::chrono::steady_clock::now();
+    const auto ms    = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+    std::cout << "[Universal-BGV benchmark] " << label << ": " << ms << " ms" << std::endl;
+    return result;
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimeFieldComparisonsComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17);
+    parameters.SetMultiplicativeDepth(20);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {0, 1, 2, 3};
+    std::vector<int64_t> rhsValues = {1, 1, 0, 2};
+    auto lhs                       = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(lhsValues));
+    auto rhs                       = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(rhsValues));
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size()), {1, 0, 0, 0},
+         "BGV EvalUniversalBGVLessThan failed"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, lhsValues.size()), {0, 0, 1, 1},
+         "BGV EvalUniversalBGVGreaterThan failed"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, lhsValues.size()), {0, 1, 0, 0},
+         "BGV EvalUniversalBGVEqual failed"},
+        {cc->EvalUniversalBGVNotEqual(lhs, rhs, lhsValues.size()), {1, 0, 1, 1},
+         "BGV EvalUniversalBGVNotEqual failed"},
+        {cc->EvalUniversalBGVLessThanOrEqual(lhs, rhs, lhsValues.size()), {1, 1, 0, 0},
+         "BGV EvalUniversalBGVLessThanOrEqual failed"},
+        {cc->EvalUniversalBGVGreaterThanOrEqual(lhs, rhs, lhsValues.size()), {0, 1, 1, 1},
+         "BGV EvalUniversalBGVGreaterThanOrEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+
+    auto lessThan = cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size());
+    auto payload  = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext({5, 6, 7, 8}));
+    auto bias     = cc->MakePackedPlaintext({1, 1, 1, 1});
+    auto masked   = cc->EvalAdd(cc->EvalMult(lessThan, payload), bias);
+
+    Plaintext maskedResult;
+    cc->Decrypt(keys.secretKey, masked, &maskedResult);
+    maskedResult->SetLength(lhsValues.size());
+    checkEquality(maskedResult->GetPackedValue(), {6, 1, 1, 1}, EPSILON,
+                  "BGV EvalUniversalBGVLessThan result did not compose with EvalMult/EvalAdd");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimeFieldCompareAllDerivesAllPredicates) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17);
+    parameters.SetMultiplicativeDepth(20);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {0, 1, 2, 3};
+    std::vector<int64_t> rhsValues = {1, 1, 0, 2};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    auto lhs                       = cc->Encrypt(ConstPlaintext(lhsPlain), keys.publicKey);
+    auto rhs                       = cc->Encrypt(ConstPlaintext(rhsPlain), keys.publicKey);
+    auto comparisons               = cc->EvalUniversalBGVCompare(lhs, rhs, lhsValues.size());
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {comparisons.lessThan, {1, 0, 0, 0}, "BGV EvalUniversalBGVCompare less-than failed"},
+        {comparisons.greaterThan, {0, 0, 1, 1}, "BGV EvalUniversalBGVCompare greater-than failed"},
+        {comparisons.equal, {0, 1, 0, 0}, "BGV EvalUniversalBGVCompare equal failed"},
+        {comparisons.notEqual, {1, 0, 1, 1}, "BGV EvalUniversalBGVCompare not-equal failed"},
+        {comparisons.lessThanOrEqual, {1, 1, 0, 0}, "BGV EvalUniversalBGVCompare less-than-or-equal failed"},
+        {comparisons.greaterThanOrEqual, {0, 1, 1, 1},
+         "BGV EvalUniversalBGVCompare greater-than-or-equal failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, DISABLED_LargePrimeFieldComparesOneHundredTwentyEightPackedSlots) {
+    setupSignals();
+
+    const uint32_t ringDim = 128;
+    const uint32_t slots   = ringDim;
+    const uint64_t modulus = 257;
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(modulus);
+    parameters.SetMultiplicativeDepth(30);
+    parameters.SetRingDim(ringDim);
+    parameters.SetBatchSize(slots);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    auto lhsValues = MakeLargePrimeFieldValues(slots, modulus);
+    auto rhsValues = MakeShiftedComparisonValues(lhsValues, modulus, 1);
+    auto lhsPlain = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain = cc->MakePackedPlaintext(rhsValues);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+
+    Plaintext result;
+    cc->Decrypt(keys.secretKey, cc->EvalUniversalBGVLessThan(lhs, rhs, slots), &result);
+    result->SetLength(slots);
+    checkEquality(result->GetPackedValue(), ExpectedComparison(lhsValues, rhsValues, "lt"), EPSILON,
+                  "BGV p=257 EvalUniversalBGVLessThan failed across 128 packed slots");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, DISABLED_BenchmarkLargePrimeFieldPackedSlots) {
+    setupSignals();
+
+    const uint32_t ringDim = 128;
+    const uint32_t slots   = ringDim;
+    const uint64_t modulus = 257;
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(modulus);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(30);
+    parameters.SetRingDim(ringDim);
+    parameters.SetBatchSize(slots);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    auto lhsValues = MakeLargePrimeFieldValues(slots, modulus);
+    auto rhsValues = MakeShiftedComparisonValues(lhsValues, modulus, 1);
+    auto lhsPlain  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain  = cc->MakePackedPlaintext(rhsValues);
+    auto lhs       = cc->Encrypt(ConstPlaintext(lhsPlain), keys.publicKey);
+    auto rhs       = cc->Encrypt(ConstPlaintext(rhsPlain), keys.publicKey);
+
+    auto lessThan = MeasureUniversalBGVOperation("BGV p=257 r=1 N=128 slots=128 less-than", [&]() {
+        return cc->EvalUniversalBGVLessThan(lhs, rhs, slots);
+    });
+
+    Plaintext lessThanResult;
+    cc->Decrypt(keys.secretKey, lessThan, &lessThanResult);
+    lessThanResult->SetLength(slots);
+    checkEquality(lessThanResult->GetPackedValue(), ExpectedComparison(lhsValues, rhsValues, "lt"), EPSILON,
+                  "BGV benchmark p=257 EvalUniversalBGVLessThan failed across 128 packed slots");
+
+    auto equal = MeasureUniversalBGVOperation("BGV p=257 r=1 N=128 slots=128 equal", [&]() {
+        return cc->EvalUniversalBGVEqual(lhs, rhs, slots);
+    });
+
+    Plaintext equalResult;
+    cc->Decrypt(keys.secretKey, equal, &equalResult);
+    equalResult->SetLength(slots);
+    checkEquality(equalResult->GetPackedValue(), ExpectedComparison(lhsValues, rhsValues, "eq"), EPSILON,
+                  "BGV benchmark p=257 EvalUniversalBGVEqual failed across 128 packed slots");
+
+    auto compareAll = MeasureUniversalBGVOperation("BGV p=257 r=1 N=128 slots=128 compare-all", [&]() {
+        return cc->EvalUniversalBGVCompare(lhs, rhs, slots);
+    });
+
+    Plaintext greaterThanResult;
+    cc->Decrypt(keys.secretKey, compareAll.greaterThan, &greaterThanResult);
+    greaterThanResult->SetLength(slots);
+    checkEquality(greaterThanResult->GetPackedValue(), ExpectedComparison(lhsValues, rhsValues, "gt"), EPSILON,
+                  "BGV benchmark p=257 EvalUniversalBGVCompare greater-than failed across 128 packed slots");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimeFieldLessThanRejectsMissingEvalMultKey) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17);
+    parameters.SetMultiplicativeDepth(20);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(2);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    auto lhs  = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext({0, 1}));
+    auto rhs  = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext({1, 0}));
+
+    EXPECT_THROW(cc->EvalUniversalBGVLessThan(lhs, rhs, 2), OpenFHEException);
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, DigitVectorComparisonsComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17);
+    parameters.SetMultiplicativeDepth(40);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsLow  = {3, 0, 5, 8};
+    std::vector<int64_t> lhsHigh = {1, 2, 1, 0};
+    std::vector<int64_t> rhsLow  = {4, 8, 5, 7};
+    std::vector<int64_t> rhsHigh = {1, 1, 1, 0};
+
+    std::vector<Ciphertext<DCRTPoly>> lhsDigits = {
+        cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(lhsLow)),
+        cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(lhsHigh)),
+    };
+    std::vector<Ciphertext<DCRTPoly>> rhsDigits = {
+        cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(rhsLow)),
+        cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(rhsHigh)),
+    };
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {cc->EvalUniversalBGVDigitLessThan(lhsDigits, rhsDigits, lhsLow.size()), {1, 0, 0, 0},
+         "BGV EvalUniversalBGVDigitLessThan failed"},
+        {cc->EvalUniversalBGVDigitGreaterThan(lhsDigits, rhsDigits, lhsLow.size()), {0, 1, 0, 1},
+         "BGV EvalUniversalBGVDigitGreaterThan failed"},
+        {cc->EvalUniversalBGVDigitEqual(lhsDigits, rhsDigits, lhsLow.size()), {0, 0, 1, 0},
+         "BGV EvalUniversalBGVDigitEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsLow.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimePowerReduceExtractsBalancedDigits) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17 * 17);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(40);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> values = {0, 1, 18, 200};
+    auto ciphertext             = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(values));
+    auto digits                 = cc->EvalUniversalBGVReduceDigits(ciphertext, values.size());
+
+    ASSERT_EQ(digits.size(), 2);
+
+    const std::vector<std::vector<int64_t>> expected = {
+        {0, 1, 1, -4},
+        {0, 0, 1, -5},
+    };
+
+    for (size_t i = 0; i < digits.size(); ++i) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(values.size());
+        checkEquality(result->GetPackedValue(), expected[i], EPSILON,
+                      "BGV p^2 EvalUniversalBGVReduceDigits failed at digit " + std::to_string(i));
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimePowerComparisonsComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17 * 17);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(80);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {0, 1, 18, 200};
+    std::vector<int64_t> rhsValues = {1, 1, 17, 201};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    ASSERT_EQ(lhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ASSERT_EQ(rhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+    ASSERT_NE(lhs->GetEncodingType(), INVALID_ENCODING);
+    ASSERT_NE(rhs->GetEncodingType(), INVALID_ENCODING);
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    auto lt = cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size());
+
+    std::vector<ComparisonCase> cases = {
+        {lt, {1, 0, 0, 1}, "BGV p^2 EvalUniversalBGVLessThan failed"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, lhsValues.size()), {0, 0, 1, 0},
+         "BGV p^2 EvalUniversalBGVGreaterThan failed"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, lhsValues.size()), {0, 1, 0, 0},
+         "BGV p^2 EvalUniversalBGVEqual failed"},
+        {cc->EvalUniversalBGVNotEqual(lhs, rhs, lhsValues.size()), {1, 0, 1, 1},
+         "BGV p^2 EvalUniversalBGVNotEqual failed"},
+        {cc->EvalUniversalBGVLessThanOrEqual(lhs, rhs, lhsValues.size()), {1, 1, 0, 1},
+         "BGV p^2 EvalUniversalBGVLessThanOrEqual failed"},
+        {cc->EvalUniversalBGVGreaterThanOrEqual(lhs, rhs, lhsValues.size()), {0, 1, 1, 0},
+         "BGV p^2 EvalUniversalBGVGreaterThanOrEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        ASSERT_NE(testCase.ciphertext->GetEncodingType(), INVALID_ENCODING) << testCase.message;
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+
+    auto payload = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext({5, 6, 7, 8}));
+    auto bias    = cc->MakePackedPlaintext({1, 1, 1, 1});
+    auto masked  = cc->EvalAdd(cc->EvalMult(lt, payload), bias);
+
+    Plaintext maskedResult;
+    cc->Decrypt(keys.secretKey, masked, &maskedResult);
+    maskedResult->SetLength(lhsValues.size());
+    checkEquality(maskedResult->GetPackedValue(), {6, 1, 1, 9}, EPSILON,
+                  "BGV p^2 EvalUniversalBGVLessThan result did not compose with EvalMult/EvalAdd");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimePowerCompareAllDerivesAllPredicates) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(5 * 5);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(60);
+    parameters.SetRingDim(2);
+    parameters.SetBatchSize(2);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {1, 20};
+    std::vector<int64_t> rhsValues = {2, 20};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    auto lhs                       = cc->Encrypt(ConstPlaintext(lhsPlain), keys.publicKey);
+    auto rhs                       = cc->Encrypt(ConstPlaintext(rhsPlain), keys.publicKey);
+    auto comparisons               = cc->EvalUniversalBGVCompare(lhs, rhs, lhsValues.size());
+
+    EXPECT_EQ(comparisons.lessThan->GetPlaintextSpace(), 5 * 5);
+    EXPECT_EQ(comparisons.equal->GetPlaintextSpace(), 5 * 5);
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {comparisons.lessThan, {1, 0}, "BGV p^2 EvalUniversalBGVCompare less-than failed"},
+        {comparisons.greaterThan, {0, 0}, "BGV p^2 EvalUniversalBGVCompare greater-than failed"},
+        {comparisons.equal, {0, 1}, "BGV p^2 EvalUniversalBGVCompare equal failed"},
+        {comparisons.notEqual, {1, 0}, "BGV p^2 EvalUniversalBGVCompare not-equal failed"},
+        {comparisons.lessThanOrEqual, {1, 1}, "BGV p^2 EvalUniversalBGVCompare less-than-or-equal failed"},
+        {comparisons.greaterThanOrEqual, {0, 1}, "BGV p^2 EvalUniversalBGVCompare greater-than-or-equal failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, CubicPrimePowerReduceExtractsBalancedDigits) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17 * 17 * 17);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(80);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> values = {0, 1, 18, 200};
+    auto ciphertext             = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext(values));
+    auto digits                 = cc->EvalUniversalBGVReduceDigits(ciphertext, values.size());
+
+    ASSERT_EQ(digits.size(), 3);
+
+    const std::vector<std::vector<int64_t>> expected = {
+        {0, 1, 1, -4},
+        {0, 0, 1, -5},
+        {0, 0, 0, 1},
+    };
+
+    for (size_t i = 0; i < digits.size(); ++i) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(values.size());
+        EXPECT_EQ(result->GetPackedValue(), expected[i])
+            << "BGV p^3 EvalUniversalBGVReduceDigits failed at digit " << i;
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, CubicPrimePowerComparisonsComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(17 * 17 * 17);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(120);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(4);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {0, 1, 18, 200};
+    std::vector<int64_t> rhsValues = {1, 1, 17, 201};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    ASSERT_EQ(lhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ASSERT_EQ(rhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+    ASSERT_NE(lhs->GetEncodingType(), INVALID_ENCODING);
+    ASSERT_NE(rhs->GetEncodingType(), INVALID_ENCODING);
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    auto lt = cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size());
+
+    std::vector<ComparisonCase> cases = {
+        {lt, {1, 0, 0, 1}, "BGV p^3 EvalUniversalBGVLessThan failed"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, lhsValues.size()), {0, 0, 1, 0},
+         "BGV p^3 EvalUniversalBGVGreaterThan failed"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, lhsValues.size()), {0, 1, 0, 0},
+         "BGV p^3 EvalUniversalBGVEqual failed"},
+        {cc->EvalUniversalBGVNotEqual(lhs, rhs, lhsValues.size()), {1, 0, 1, 1},
+         "BGV p^3 EvalUniversalBGVNotEqual failed"},
+        {cc->EvalUniversalBGVLessThanOrEqual(lhs, rhs, lhsValues.size()), {1, 1, 0, 1},
+         "BGV p^3 EvalUniversalBGVLessThanOrEqual failed"},
+        {cc->EvalUniversalBGVGreaterThanOrEqual(lhs, rhs, lhsValues.size()), {0, 1, 1, 0},
+         "BGV p^3 EvalUniversalBGVGreaterThanOrEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        ASSERT_NE(testCase.ciphertext->GetEncodingType(), INVALID_ENCODING) << testCase.message;
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+
+    auto payload = cc->Encrypt(keys.publicKey, cc->MakePackedPlaintext({5, 6, 7, 8}));
+    auto bias    = cc->MakePackedPlaintext({1, 1, 1, 1});
+    auto masked  = cc->EvalAdd(cc->EvalMult(lt, payload), bias);
+
+    Plaintext maskedResult;
+    cc->Decrypt(keys.secretKey, masked, &maskedResult);
+    maskedResult->SetLength(lhsValues.size());
+    checkEquality(maskedResult->GetPackedValue(), {6, 1, 1, 9}, EPSILON,
+                  "BGV p^3 EvalUniversalBGVLessThan result did not compose with EvalMult/EvalAdd");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, CubicPrimePowerBaseThirteenComparisonsComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(13 * 13 * 13);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(80);
+    parameters.SetRingDim(2);
+    parameters.SetBatchSize(2);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> lhsValues = {0, 14};
+    std::vector<int64_t> rhsValues = {1, 13};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    ASSERT_EQ(lhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ASSERT_EQ(rhsPlain->GetEncodingType(), PACKED_ENCODING);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+    ASSERT_NE(lhs->GetEncodingType(), INVALID_ENCODING);
+    ASSERT_NE(rhs->GetEncodingType(), INVALID_ENCODING);
+
+    auto digits = cc->EvalUniversalBGVReduceDigits(lhs, lhsValues.size());
+    ASSERT_EQ(digits.size(), 3);
+    const std::vector<std::vector<int64_t>> expectedDigits = {
+        {0, 1},
+        {0, 1},
+        {0, 0},
+    };
+    for (size_t i = 0; i < digits.size(); ++i) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(lhsValues.size());
+        EXPECT_EQ(result->GetPackedValue(), expectedDigits[i])
+            << "BGV 13^3 EvalUniversalBGVReduceDigits failed at digit " << i;
+    }
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size()), {1, 0},
+         "BGV 13^3 EvalUniversalBGVLessThan failed"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, lhsValues.size()), {0, 1},
+         "BGV 13^3 EvalUniversalBGVGreaterThan failed"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, lhsValues.size()), {0, 0},
+         "BGV 13^3 EvalUniversalBGVEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        ASSERT_NE(testCase.ciphertext->GetEncodingType(), INVALID_ENCODING) << testCase.message;
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, QuarticSmallPrimeReduceAndComparePackedSlots) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(5 * 5 * 5 * 5);
+    parameters.SetMultiplicativeDepth(100);
+    parameters.SetRingDim(2);
+    parameters.SetBatchSize(2);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    std::vector<int64_t> values = {361, 264};
+    auto plain                  = cc->MakePackedPlaintext(values);
+    ConstPlaintext constPlain   = plain;
+    auto ciphertext             = cc->Encrypt(constPlain, keys.publicKey);
+    auto digits                 = cc->EvalUniversalBGVReduceDigits(ciphertext, values.size());
+
+    ASSERT_EQ(digits.size(), 4);
+    const std::vector<std::vector<int64_t>> expectedDigits = {
+        {1, -1},
+        {2, -2},
+        {-1, 1},
+        {-2, 2},
+    };
+    for (size_t i = 0; i < digits.size(); ++i) {
+        EXPECT_EQ(digits[i]->GetPlaintextSpace(), 5 * 5 * 5 * 5)
+            << "BGV 5^4 public digit " << i << " did not keep the native plaintext space";
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(values.size());
+        EXPECT_EQ(result->GetPackedValue(), expectedDigits[i])
+            << "BGV 5^4 EvalUniversalBGVReduceDigits failed at digit " << i;
+    }
+
+    auto primeDigits = cc->EvalUniversalBGVReducePrimeDigits(ciphertext, values.size());
+    ASSERT_EQ(primeDigits.size(), 4);
+    for (size_t i = 0; i < primeDigits.size(); ++i) {
+        EXPECT_EQ(primeDigits[i]->GetPlaintextSpace(), 5)
+            << "BGV 5^4 strict prime digit " << i << " did not switch to Z_p";
+    }
+    auto primeDigitEquality = cc->EvalUniversalBGVDigitEqual(primeDigits, primeDigits, values.size());
+    EXPECT_EQ(primeDigitEquality->GetPlaintextSpace(), 5);
+    Plaintext primeDigitEqualityResult;
+    cc->Decrypt(keys.secretKey, primeDigitEquality, &primeDigitEqualityResult);
+    primeDigitEqualityResult->SetLength(values.size());
+    checkEquality(primeDigitEqualityResult->GetPackedValue(), {1, 1}, EPSILON,
+                  "BGV 5^4 strict Z_p digits did not compose with EvalUniversalBGVDigitEqual");
+
+    std::vector<int64_t> lhsValues = {100, 364};
+    std::vector<int64_t> rhsValues = {364, 100};
+    auto lhsPlain                  = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain                  = cc->MakePackedPlaintext(rhsValues);
+    ConstPlaintext lhsConst        = lhsPlain;
+    ConstPlaintext rhsConst        = rhsPlain;
+    auto lhs                       = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs                       = cc->Encrypt(rhsConst, keys.publicKey);
+
+    auto lt = cc->EvalUniversalBGVLessThan(lhs, rhs, lhsValues.size());
+    EXPECT_EQ(lt->GetPlaintextSpace(), 5 * 5 * 5 * 5);
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {lt, {1, 0}, "BGV 5^4 EvalUniversalBGVLessThan failed"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, lhsValues.size()), {0, 1},
+         "BGV 5^4 EvalUniversalBGVGreaterThan failed"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, lhsValues.size()), {0, 0},
+         "BGV 5^4 EvalUniversalBGVEqual failed"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(lhsValues.size());
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+
+    auto payloadPlain            = cc->MakePackedPlaintext({77, 91});
+    ConstPlaintext payloadConst  = payloadPlain;
+    auto payload                 = cc->Encrypt(payloadConst, keys.publicKey);
+    auto bias                    = cc->MakePackedPlaintext({3, 3});
+    auto masked                  = cc->EvalAdd(cc->EvalMult(lt, payload), bias);
+
+    Plaintext maskedResult;
+    cc->Decrypt(keys.secretKey, masked, &maskedResult);
+    maskedResult->SetLength(lhsValues.size());
+    checkEquality(maskedResult->GetPackedValue(), {80, 3}, EPSILON,
+                  "BGV 5^4 EvalUniversalBGVLessThan result did not compose with EvalMult/EvalAdd");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, DISABLED_CubicBaseSeventeenComparesAllPackedSlots) {
+    setupSignals();
+
+    const uint32_t ringDim = 8;
+    const uint32_t slots   = ringDim;
+    const uint64_t base    = 17;
+    const uint64_t modulus = base * base * base;
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(modulus);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(100);
+    parameters.SetRingDim(ringDim);
+    parameters.SetBatchSize(slots);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    auto values = MakeCubicValues(slots, base);
+    auto plain = cc->MakePackedPlaintext(values);
+    ConstPlaintext constPlain = plain;
+    auto ciphertext = cc->Encrypt(constPlain, keys.publicKey);
+    auto digits = cc->EvalUniversalBGVReduceDigits(ciphertext, slots);
+    auto expectedDigits = MakeCubicDigits(slots, base);
+
+    ASSERT_EQ(digits.size(), 3);
+    for (size_t i = 0; i < digits.size(); ++i) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(slots);
+        EXPECT_EQ(result->GetPackedValue(), expectedDigits[i])
+            << "BGV 17^3 EvalUniversalBGVReduceDigits failed at digit " << i;
+    }
+
+    auto lhsValues = values;
+    auto rhsValues = MakeShiftedComparisonValues(lhsValues, modulus, 1);
+    auto lhsPlain = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain = cc->MakePackedPlaintext(rhsValues);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+
+    struct ComparisonCase {
+        Ciphertext<DCRTPoly> ciphertext;
+        std::vector<int64_t> expected;
+        std::string message;
+    };
+
+    std::vector<ComparisonCase> cases = {
+        {cc->EvalUniversalBGVLessThan(lhs, rhs, slots), ExpectedComparison(lhsValues, rhsValues, "lt"),
+         "BGV 17^3 EvalUniversalBGVLessThan failed across all packed slots"},
+        {cc->EvalUniversalBGVGreaterThan(lhs, rhs, slots), ExpectedComparison(lhsValues, rhsValues, "gt"),
+         "BGV 17^3 EvalUniversalBGVGreaterThan failed across all packed slots"},
+        {cc->EvalUniversalBGVEqual(lhs, rhs, slots), ExpectedComparison(lhsValues, rhsValues, "eq"),
+         "BGV 17^3 EvalUniversalBGVEqual failed across all packed slots"},
+    };
+
+    for (const auto& testCase : cases) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, testCase.ciphertext, &result);
+        result->SetLength(slots);
+        checkEquality(result->GetPackedValue(), testCase.expected, EPSILON, testCase.message);
+    }
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, DISABLED_QuarticBaseSeventeenComparesAllPackedSlots) {
+    setupSignals();
+
+    const uint32_t ringDim = 8;
+    const uint32_t slots   = ringDim;
+    const uint64_t base    = 17;
+    const uint64_t modulus = base * base * base * base;
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(modulus);
+    parameters.SetScalingTechnique(FLEXIBLEAUTO);
+    parameters.SetMultiplicativeDepth(100);
+    parameters.SetRingDim(ringDim);
+    parameters.SetBatchSize(slots);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    auto values = MakeQuarticValues(slots, base);
+    auto plain = cc->MakePackedPlaintext(values);
+    ConstPlaintext constPlain = plain;
+    auto ciphertext = cc->Encrypt(constPlain, keys.publicKey);
+    auto digits = cc->EvalUniversalBGVReduceDigits(ciphertext, slots);
+    auto expectedDigits = MakeQuarticDigits(slots, base);
+
+    ASSERT_EQ(digits.size(), 4);
+    for (size_t i = 0; i < digits.size(); ++i) {
+        Plaintext result;
+        cc->Decrypt(keys.secretKey, digits[i], &result);
+        result->SetLength(slots);
+        EXPECT_EQ(result->GetPackedValue(), expectedDigits[i])
+            << "BGV 17^4 EvalUniversalBGVReduceDigits failed at digit " << i;
+    }
+
+    auto lhsValues = values;
+    auto rhsValues = MakeShiftedComparisonValues(lhsValues, modulus, 1);
+    auto lhsPlain = cc->MakePackedPlaintext(lhsValues);
+    auto rhsPlain = cc->MakePackedPlaintext(rhsValues);
+    ConstPlaintext lhsConst = lhsPlain;
+    ConstPlaintext rhsConst = rhsPlain;
+    auto lhs = cc->Encrypt(lhsConst, keys.publicKey);
+    auto rhs = cc->Encrypt(rhsConst, keys.publicKey);
+
+    Plaintext result;
+    cc->Decrypt(keys.secretKey, cc->EvalUniversalBGVLessThan(lhs, rhs, slots), &result);
+    result->SetLength(slots);
+    checkEquality(result->GetPackedValue(), ExpectedComparison(lhsValues, rhsValues, "lt"), EPSILON,
+                  "BGV 17^4 EvalUniversalBGVLessThan failed across all packed slots");
+}
+
+TEST(UTBGVRNS_UNIVERSAL_BGV, PrimeFieldLessThanRejectsNonPrimePowerPlaintextModulus) {
+    setupSignals();
+
+    CCParams<CryptoContextBGVRNS> parameters;
+    parameters.SetPlaintextModulus(21);
+    parameters.SetMultiplicativeDepth(1);
+    parameters.SetRingDim(8);
+    parameters.SetBatchSize(2);
+    parameters.SetSecurityLevel(HEStd_NotSet);
+
+    auto cc = GenCryptoContext(parameters);
+    cc->Enable(PKE);
+    cc->Enable(KEYSWITCH);
+    cc->Enable(LEVELEDSHE);
+
+    auto keys = cc->KeyGen();
+    cc->EvalMultKeyGen(keys.secretKey);
+
+    auto lhs = cc->Encrypt(keys.publicKey, cc->MakeCoefPackedPlaintext({0, 1}));
+    auto rhs = cc->Encrypt(keys.publicKey, cc->MakeCoefPackedPlaintext({1, 0}));
+
+    EXPECT_THROW(cc->EvalUniversalBGVLessThan(lhs, rhs, 2), OpenFHEException);
+}

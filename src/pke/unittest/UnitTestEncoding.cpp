@@ -114,6 +114,26 @@ TEST_F(UTGENERAL_ENCODING, packed_int_ptxt_encoding_negative) {
     EXPECT_EQ(se.GetPackedValue(), vectorOfInts1) << "packed int";
 }
 
+TEST_F(UTGENERAL_ENCODING, packed_int_ptxt_encoding_prime_power_plaintext_modulus) {
+    uint32_t m = 8;
+    PlaintextModulus p2 = 17 * 17;
+    BigInteger modulusQ("577");
+    BigInteger rootOfUnityQ("324");
+
+    auto lp = std::make_shared<ILParams>(m, modulusQ, rootOfUnityQ);
+    EncodingParams ep(std::make_shared<EncodingParamsImpl>(p2, 4));
+
+    PackedEncoding::SetParams(m, ep);
+
+    std::vector<int64_t> vectorOfInts = {1, -2, 33, -34};
+    PackedEncoding se(lp, ep, vectorOfInts);
+    se.Encode();
+    se.Decode();
+    se.SetLength(vectorOfInts.size());
+
+    EXPECT_EQ(se.GetPackedValue(), vectorOfInts) << "packed int - prime-power plaintext modulus";
+}
+
 TEST_F(UTGENERAL_ENCODING, packed_int_ptxt_encoding_DCRTPoly_prime_cyclotomics) {
     uint32_t init_size   = 3;
     uint32_t dcrtBits    = 24;
